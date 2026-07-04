@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Maximus | {{ matchup_title }}</title>
+    <meta
+      name="description"
+      content="A Roman Colosseum AI-versus-AI fighting game built with Flask and Three.js."
+    />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three/build/three.module.js",
+          "three/addons/": "/vendor/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script>
+      window.MAXIMUS_CONFIG = {{ app_config | tojson }};
+    </script>
+  </head>
+  <body>
+    <main class="game-shell">
+      <section class="arena-stage">
+        <canvas id="scene" aria-label="AI gladiator duel in the Roman Colosseum"></canvas>
+        <div class="scene-glow scene-glow-left" aria-hidden="true"></div>
+        <div class="scene-glow scene-glow-right" aria-hidden="true"></div>
+        <div class="scene-frame" aria-hidden="true"></div>
+        <div class="scene-vignette" aria-hidden="true"></div>
+        <div class="scene-noise" aria-hidden="true"></div>
+
+        <div id="fightFlash" class="fight-flash" aria-hidden="true"></div>
+        <div id="winnerOverlay" class="winner-overlay" aria-hidden="true">
+          <p class="winner-kicker">Victor</p>
+          <h2 id="winnerTitle" class="winner-title">Winner</h2>
+          <p id="winnerSub" class="winner-sub"></p>
+        </div>
+
+        <div class="match-strip" aria-label="Match banner">
+          <span class="match-pill">AI Arena</span>
+          {% if app_config.testMode %}
+          <span id="testModeBadge" class="match-pill match-pill-test">Test Mode</span>
+          {% endif %}
+          <span class="match-title">{{ matchup_title }} • Text-State Duel</span>
+          <span class="match-note">
+            {% if app_config.testMode %}
+            {{ app_config.testOpening.summary }}
+            {% else %}
+            No image input, only health, spacing, position, and timing
+            {% endif %}
+          </span>
+        </div>
+
+        <section class="hud-top" aria-label="AI fighter HUD">
+          <article class="player-panel player-panel-left">
+            <p class="player-tag">Player A</p>
+            <h2 id="p1AgentName" class="player-name">{{ app_config.fighters[0].model }}</h2>
+            <p id="p1ModelText" class="brain-line">Model booting</p>
+            <div class="health-track">
+              <div id="p1HealthGhost" class="health-ghost"></div>
+              <div id="p1HealthBar" class="health-fill health-fill-left"></div>
+              <p id="p1HealthText" class="health-text">100 / 100</p>
+            </div>
+            <p id="p1DecisionText" class="decision-line">Decision: idle</p>
+            <div class="plan-readout" aria-label="Player A declared tactical plan">
+              <span id="p1PlanText" class="plan-intent">Plan: awaiting read</span>
+              <span id="p1ReadText" class="plan-read">Read: opponent idle</span>
+            </div>
+            <p id="p1StatusText" class="status-line">Waiting for the first server turn</p>
+          </article>
+
+          <article class="match-core">
+            <p class="eyebrow">Roman Colosseum Versus</p>
+            <h1 id="roundBanner">Preparing Arena</h1>
+            <p id="roundSubtext" class="round-copy">
+              Preparing the full visual arena before the opening clash.
+            </p>
+            <div class="match-actions">
+              <button id="hypeButton" class="primary-action" type="button">Boost Crowd</button>
+              <button id="restartButton" class="secondary-action" type="button">Restart Match</button>
+            </div>
+          </article>
+
+          <article class="player-panel player-panel-right">
+            <p class="player-tag">Player B</p>
+            <h2 id="p2AgentName" class="player-name">{{ app_config.fighters[1].model }}</h2>
+            <p id="p2ModelText" class="brain-line">Model booting</p>
+            <div class="health-track">
+              <div id="p2HealthGhost" class="health-ghost"></div>
+              <div id="p2HealthBar" class="health-fill health-fill-right"></div>
+              <p id="p2HealthText" class="health-text">100 / 100</p>
+            </div>
+            <p id="p2DecisionText" class="decision-line">Decision: idle</p>
+            <div class="plan-readout" aria-label="Player B declared tactical plan">
+              <span id="p2PlanText" class="plan-intent">Plan: awaiting read</span>
+              <span id="p2ReadText" class="plan-read">Read: opponent idle</span>
+            </div>
+            <p id="p2StatusText" class="status-line">Waiting for the first server turn</p>
+          </article>
+        </section>
+
+        <div class="arena-title-pill" aria-label="Match title">AI Gladiator Arena</div>
+
+        <aside class="decision-feed" aria-label="Live model decision log">
+          <div class="decision-feed-title">Live Decisions</div>
+          <ol id="decisionFeedList" class="decision-feed-list"></ol>
+        </aside>
+
+        <aside class="telemetry" aria-label="Match telemetry">
+          <div class="telemetry-card">
+            <span class="telemetry-label">Crowd</span>
+            <strong id="crowdPulse">82% roaring</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">Combo</span>
+            <strong id="comboMeter">None</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">State</span>
+            <strong id="duelState">Opening clash</strong>
+          </div>
+          <div class="telemetry-card">
+            <span class="telemetry-label">Feed</span>
+            <strong id="fxMode">{% if app_config.testMode %}Scripted opening active{% else %}Text state only{% endif %}</strong>
+          </div>
+        </aside>
+
+        {% if app_config.testMode %}
+        <section class="control-dock opening-book-dock" aria-label="Scripted opening book">
+          <div class="opening-book-header">
+            <div class="opening-book-badge">Opening Book</div>
+            <div class="opening-book-copy">
+              <strong id="openingSummary">First 10 moves are emulated locally for each gladiator.</strong>
+              <span>{{ app_config.testOpening.summary }}</span>
+            </div>
+            <div class="opening-book-progress">
+              <span>Demo window</span>
+              <strong id="openingProgress">10 moves each</strong>
+            </div>
+          </div>
+
+          <div class="opening-book-lanes">
+            <article class="opening-lane opening-lane-left">
+              <div class="opening-lane-head">
+                <strong>OpenAI Legion</strong>
+                <span id="p1OpeningStatus">Scripted opening</span>
+              </div>
+              <div id="p1OpeningList" class="move-track" aria-label="OpenAI opening moves">
+                {% for move in app_config.testOpening.fighters["p1"] %}
+                <div class="move-chip move-chip-left">
+                  <span class="move-chip-index">{{ loop.index }}</span>
+                  <span class="move-chip-label">{{ move|capitalize }}</span>
+                </div>
+                {% endfor %}
+              </div>
+            </article>
+
+            <article class="opening-lane opening-lane-right">
+              <div class="opening-lane-head">
+                <strong>Claude Vanguard</strong>
+                <span id="p2OpeningStatus">Scripted opening</span>
+              </div>
+              <div id="p2OpeningList" class="move-track" aria-label="Claude opening moves">
+                {% for move in app_config.testOpening.fighters["p2"] %}
+                <div class="move-chip move-chip-right">
+                  <span class="move-chip-index">{{ loop.index }}</span>
+                  <span class="move-chip-label">{{ move|capitalize }}</span>
+                </div>
+                {% endfor %}
+              </div>
+            </article>
+          </div>
+
+          <div class="opening-book-footnote">
+            <span>Spectators get a clean read on the opening sequence.</span>
+            <span>No images go to the models, only arena state and health.</span>
+          </div>
+        </section>
+        {% else %}
+        <section class="control-dock" aria-label="AI input and opening book">
+          <div class="control-header">
+            <div>
+              <p id="testModeBadge" class="control-badge">
+                {% if app_config.testMode %}Test Mode • Scripted Opening{% else %}Live AI Feed{% endif %}
+              </p>
+              <h2 class="control-title">Opening Book Broadcast</h2>
+              <p id="openingSummary" class="control-summary">
+                {% if app_config.testMode %}
+                  {{ app_config.testOpening.summary }}
+                {% else %}
+                  Each model only receives text-state telemetry: position, spacing, health, grounded state, attack state, and allowed moves.
+                {% endif %}
+              </p>
+            </div>
+            <strong id="openingProgress" class="control-progress">
+              {% if app_config.testMode %}
+                Opening book 0 / {{ app_config.testOpening.moveCount * 2 }} moves
+              {% else %}
+                Live model decisions
+              {% endif %}
+            </strong>
+          </div>
+
+          <div class="opening-grid">
+            <article class="opening-lane opening-lane-left">
+              <div class="opening-lane-head">
+                <p class="opening-kicker">OpenAI Legion</p>
+                <strong id="p1OpeningStatus" class="opening-status">
+                  {% if app_config.testMode %}Next scripted move 1 / {{ app_config.testOpening.moveCount }}{% else %}Live AI in control{% endif %}
+                </strong>
+              </div>
+              <div id="p1OpeningList" class="opening-list" aria-live="polite"></div>
+            </article>
+
+            <article class="opening-lane opening-lane-right">
+              <div class="opening-lane-head">
+                <p class="opening-kicker">Claude Vanguard</p>
+                <strong id="p2OpeningStatus" class="opening-status">
+                  {% if app_config.testMode %}Next scripted move 1 / {{ app_config.testOpening.moveCount }}{% else %}Live AI in control{% endif %}
+                </strong>
+              </div>
+              <div id="p2OpeningList" class="opening-list" aria-live="polite"></div>
+            </article>
+          </div>
+
+          <div class="control-specs" aria-label="State packet contents">
+            <div class="control-spec">
+              <strong>State Packet</strong>
+              <span>self x / y</span>
+              <span>opponent x / y</span>
+              <span>distance</span>
+              <span>self health</span>
+              <span>enemy health</span>
+            </div>
+            <div class="control-spec">
+              <strong>Decision Context</strong>
+              <span>grounded</span>
+              <span>current attack</span>
+              <span>opponent attack</span>
+              <span>attack cooldown</span>
+              <span>allowed actions</span>
+              <span>no images sent</span>
+            </div>
+          </div>
+        </section>
+        {% endif %}
+      </section>
+
+      <section class="info-band">
+        <article class="info-card">
+          <p class="info-kicker">Objective</p>
+          <h2>Two models fight for the health bar, not the keyboard.</h2>
+          <p>
+            The backend keeps the API keys private and sends each model a compact state packet with positions,
+            spacing, cooldowns, and health. The browser only renders the spectacle.
+          </p>
+        </article>
+        <article class="info-card">
+          <p class="info-kicker">Rules</p>
+          <ul class="rule-list">
+            <li>Allowed actions are left, right, attack, block, or idle.</li>
+            <li>Attack is a sword strike with a windup, an active hit window, and recovery.</li>
+            <li>A facing shield block negates all damage and opens a riposte window.</li>
+            <li>Landed hits draw blood, kick up sand, stagger the loser, and rattle the crowd.</li>
+          </ul>
+        </article>
+      </section>
+    </main>
+
+    <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>

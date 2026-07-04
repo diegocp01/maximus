@@ -1,0 +1,12 @@
+- main [ref=e2]:
+  - generic [ref=e3]:
+    - generic "AI gladiator duel in the Roman Colosseum" [ref=e4]
+    - region "AI fighter HUD":
+      - article:
+        - paragraph: Player A
+        - heading "OpenAI" [level=2]
+        - paragraph: 100 / 100
+      - article:
+        - paragraph: Player B
+        - heading "Claude" [level=2]
+        - paragraph: 100 / 100

@@ -1,0 +1,29 @@
+- main [ref=e2]:
+  - generic [ref=e3]:
+    - generic "AI gladiator duel in the Roman Colosseum" [ref=e4]
+    - generic:
+      - paragraph: ⚔Victor⚔
+      - heading [level=2]: Winner
+    - region "AI fighter HUD":
+      - article:
+        - paragraph: Player A
+        - heading "OpenAI GPT" [level=2]
+        - paragraph: gpt-5.4-nano • test mode — no API calls
+        - generic:
+          - paragraph: 100 / 100
+        - generic "Player A declared tactical plan":
+          - generic: "Plan: Hold range @ 3.3m"
+          - generic: "Read: Idle 50% · 0/0"
+      - article:
+        - paragraph: Player B
+        - heading "Anthropic Claude" [level=2]
+        - paragraph: claude-haiku-4-5-20251001 • test mode — no API calls
+        - generic:
+          - paragraph: 100 / 100
+        - generic "Player B declared tactical plan":
+          - generic: "Plan: Hold range @ 3.3m"
+          - generic: "Read: Idle 50% · 0/0"
+    - generic "Match title": AI Gladiator Arena
+    - complementary "Live model decision log":
+      - generic: Live Decisions
+      - list

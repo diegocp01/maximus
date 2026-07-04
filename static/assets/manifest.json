@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "defaultQualityPreset": "balanced",
+  "qualityPresets": {
+    "balanced": {
+      "crowdNearRows": 5,
+      "crowdFarRows": 8,
+      "crowdPerRowNear": 132,
+      "crowdPerRowFar": 160,
+      "dustCount": 460,
+      "pixelRatioMax": 2,
+      "bloomStrength": 0.045,
+      "bloomRadius": 0.22,
+      "bloomThreshold": 1.05,
+      "shadowMapSize": 4096,
+      "gtao": false
+    },
+    "cinematic": {
+      "crowdNearRows": 6,
+      "crowdFarRows": 9,
+      "crowdPerRowNear": 148,
+      "crowdPerRowFar": 176,
+      "dustCount": 620,
+      "pixelRatioMax": 2,
+      "bloomStrength": 0.07,
+      "bloomRadius": 0.28,
+      "bloomThreshold": 1.02,
+      "shadowMapSize": 4096,
+      "gtao": true,
+      "gtaoBlendIntensity": 0.65,
+      "gtaoRadius": 0.55
+    }
+  },
+  "fighters": {
+    "base": "/static/assets/fighters/gladiator_base.gltf?v=20260703-whitefloor01"
+  },
+  "heroProps": {
+    "imperialBox": "/static/assets/props/imperial_box.gltf",
+    "arenaGate": "/static/assets/props/arena_gate.gltf"
+  },
+  "textures": {
+    "stone": "/static/assets/textures/stone.svg",
+    "sand": "/static/assets/textures/sand.svg",
+    "cloth": "/static/assets/textures/cloth.svg",
+    "metal": "/static/assets/textures/metal.svg",
+    "shieldRound": "/static/assets/textures/shield-round.svg",
+    "shieldRect": "/static/assets/textures/shield-rect.svg",
+    "crowdCard": "/static/assets/textures/crowd-card.svg"
+  }
+}

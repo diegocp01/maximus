@@ -1,0 +1,8517 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const canvas = document.querySelector("#scene");
+const p1AgentNameEl = document.querySelector("#p1AgentName");
+const p2AgentNameEl = document.querySelector("#p2AgentName");
+const p1ModelTextEl = document.querySelector("#p1ModelText");
+const p2ModelTextEl = document.querySelector("#p2ModelText");
+const p1HealthBar = document.querySelector("#p1HealthBar");
+const p2HealthBar = document.querySelector("#p2HealthBar");
+const p1HealthText = document.querySelector("#p1HealthText");
+const p2HealthText = document.querySelector("#p2HealthText");
+const p1DecisionTextEl = document.querySelector("#p1DecisionText");
+const p2DecisionTextEl = document.querySelector("#p2DecisionText");
+const p1PlanTextEl = document.querySelector("#p1PlanText");
+const p2PlanTextEl = document.querySelector("#p2PlanText");
+const p1ReadTextEl = document.querySelector("#p1ReadText");
+const p2ReadTextEl = document.querySelector("#p2ReadText");
+const p1StatusTextEl = document.querySelector("#p1StatusText");
+const p2StatusTextEl = document.querySelector("#p2StatusText");
+const decisionFeedListEl = document.querySelector("#decisionFeedList");
+const crowdPulseEl = document.querySelector("#crowdPulse");
+const comboMeterEl = document.querySelector("#comboMeter");
+const duelStateEl = document.querySelector("#duelState");
+const fxModeEl = document.querySelector("#fxMode");
+const roundBannerEl = document.querySelector("#roundBanner");
+const roundSubtextEl = document.querySelector("#roundSubtext");
+const hypeButton = document.querySelector("#hypeButton");
+const restartButton = document.querySelector("#restartButton");
+const testModeBadgeEl = document.querySelector("#testModeBadge");
+const openingSummaryEl = document.querySelector("#openingSummary");
+const openingProgressEl = document.querySelector("#openingProgress");
+const p1OpeningListEl = document.querySelector("#p1OpeningList");
+const p2OpeningListEl = document.querySelector("#p2OpeningList");
+const p1OpeningStatusEl = document.querySelector("#p1OpeningStatus");
+const p2OpeningStatusEl = document.querySelector("#p2OpeningStatus");
+const winnerOverlayEl = document.querySelector("#winnerOverlay");
+const winnerTitleEl = document.querySelector("#winnerTitle");
+const winnerSubEl = document.querySelector("#winnerSub");
+const fightFlashEl = document.querySelector("#fightFlash");
+const p1HealthGhostEl = document.querySelector("#p1HealthGhost");
+const p2HealthGhostEl = document.querySelector("#p2HealthGhost");
+const p1PanelEl = document.querySelector(".player-panel-left");
+const p2PanelEl = document.querySelector(".player-panel-right");
+
+if (
+  !canvas ||
+  !p1AgentNameEl ||
+  !p2AgentNameEl ||
+  !p1ModelTextEl ||
+  !p2ModelTextEl ||
+  !p1HealthBar ||
+  !p2HealthBar ||
+  !p1HealthText ||
+  !p2HealthText ||
+  !p1DecisionTextEl ||
+  !p2DecisionTextEl ||
+  !p1StatusTextEl ||
+  !p2StatusTextEl ||
+  !crowdPulseEl ||
+  !comboMeterEl ||
+  !duelStateEl ||
+  !fxModeEl ||
+  !roundBannerEl ||
+  !roundSubtextEl ||
+  !hypeButton ||
+  !restartButton
+) {
+  throw new Error("Arena HUD failed to initialize.");
+}
+
+const appConfig = window.MAXIMUS_CONFIG ?? {};
+document.body.dataset.testMode = appConfig.testMode ? "on" : "off";
+const fighterConfigs = Array.isArray(appConfig.fighters) ? appConfig.fighters : [];
+const fighterConfigById = new Map(fighterConfigs.map((fighter) => [fighter.id, fighter]));
+const AI_ACTIONS =
+  Array.isArray(appConfig.allowedActions) && appConfig.allowedActions.length
+    ? appConfig.allowedActions
+    : ["left", "right", "attack", "block", "idle"];
+const AI_INTERVAL_MS =
+  Number.isFinite(Number(appConfig.decisionIntervalMs)) && Number(appConfig.decisionIntervalMs) > 0
+    ? Number(appConfig.decisionIntervalMs)
+    : 900;
+const AI_MOVE_HOLD_MS = Math.max(520, Math.round(AI_INTERVAL_MS * 1.05));
+const AI_PENDING_MOVE_GRACE_MS = Math.max(620, Math.round(AI_INTERVAL_MS * 1.25));
+const TEST_OPENING = appConfig.testOpening && typeof appConfig.testOpening === "object" ? appConfig.testOpening : null;
+const TEST_MODE = Boolean(appConfig.testMode && TEST_OPENING?.enabled);
+const HISTORY_ENABLED = !TEST_MODE;
+const LIVE_MODE_READY = fighterConfigs.every((fighter) => fighter?.configured);
+const LOCAL_FALLBACK_ACTIVE = Boolean(appConfig.localFallbackActive || !LIVE_MODE_READY);
+const ASSET_MANIFEST_URL =
+  typeof appConfig.assetManifestUrl === "string" && appConfig.assetManifestUrl
+    ? appConfig.assetManifestUrl
+    : "/static/assets/manifest.json";
+const REQUESTED_QUALITY_PRESET =
+  typeof appConfig.sceneQualityPreset === "string" && appConfig.sceneQualityPreset
+    ? appConfig.sceneQualityPreset
+    : "balanced";
+const DEFAULT_QUALITY_PRESET = {
+  crowdNearRows: 5,
+  crowdFarRows: 8,
+  crowdPerRowNear: 156,
+  crowdPerRowFar: 176,
+  dustCount: 460,
+  pixelRatioMax: 2,
+  bloomStrength: 0.045,
+  bloomRadius: 0.22,
+  bloomThreshold: 1.05,
+  shadowMapSize: 4096,
+  gtao: false,
+};
+let sceneQuality = { ...DEFAULT_QUALITY_PRESET };
+let preloadedAssetManifest = null;
+
+async function preloadQualityPreset() {
+  try {
+    const response = await fetch(ASSET_MANIFEST_URL, { cache: "no-cache" });
+    if (!response.ok) {
+      return;
+    }
+
+    preloadedAssetManifest = await response.json();
+    const presetName = REQUESTED_QUALITY_PRESET || preloadedAssetManifest.defaultQualityPreset || "balanced";
+    const manifestPreset = preloadedAssetManifest.qualityPresets?.[presetName];
+    if (manifestPreset && typeof manifestPreset === "object") {
+      sceneQuality = { ...sceneQuality, ...manifestPreset };
+    }
+  } catch (error) {
+    console.warn("Scene quality manifest unavailable; using built-in visual preset.", error);
+  }
+}
+
+await preloadQualityPreset();
+
+function readOpeningActions(fighterId) {
+  if (!TEST_MODE || !TEST_OPENING?.fighters || typeof TEST_OPENING.fighters !== "object") {
+    return [];
+  }
+
+  const moves = TEST_OPENING.fighters[fighterId];
+  if (!Array.isArray(moves)) {
+    return [];
+  }
+
+  return moves.map((action) => normalizeAiAction(typeof action === "string" ? action.toLowerCase() : "idle"));
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7fb3dc);
+scene.fog = new THREE.Fog(0xa8a08e, 70, 280);
+
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  alpha: false,
+  powerPreference: "high-performance",
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, sceneQuality.pixelRatioMax));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
+
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.34;
+pmremGenerator.dispose();
+
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 400);
+camera.position.set(0, 7.9, 21.2);
+
+const clock = new THREE.Timer();
+clock.connect(document);
+const arenaRoot = new THREE.Group();
+scene.add(arenaRoot);
+const gltfLoader = new GLTFLoader();
+const textureLoader = new THREE.TextureLoader();
+let composer = null;
+let bloomPass = null;
+let gradePass = null;
+const sceneAssets = {
+  manifest: null,
+  textures: {},
+  fighterTemplate: null,
+  imperialBoxTemplate: null,
+  arenaGateTemplate: null,
+};
+
+const tempMatrix = new THREE.Matrix4();
+const tempQuaternion = new THREE.Quaternion();
+const tempScale = new THREE.Vector3();
+const tempJolt = new THREE.Vector3();
+const tempColor = new THREE.Color();
+const tempCrowdPosition = new THREE.Vector3();
+const tempCrowdOffset = new THREE.Vector3();
+const tempEuler = new THREE.Euler();
+
+const cameraDirector = {
+  neutralBlend: 0,
+};
+
+const GAME = {
+  gravity: 34,
+  moveSpeed: 7.8,
+  moveAcceleration: 54,
+  stopFriction: 15,
+  airAcceleration: 14,
+  airFriction: 3.2,
+  impulseFriction: 8.8,
+  maxFallSpeed: 18,
+  // Debug floor isolation: the floor is a visual reference only. It should not
+  // write depth or behave like sand while we diagnose fighter foot contact.
+  sandSurfaceY: 0.08,
+  groundY: 0.185,
+  footClearanceY: 0.035,
+  minX: -7.2,
+  maxX: 7.2,
+  minSpacing: 2.9,
+  preferredSpacing: 3.34,
+  guardSpacing: 3.72,
+  resetSpacing: 3.86,
+  contactStiffness: 10,
+  contactDamping: 0.6,
+  contactVisualTime: 0.38,
+  blockVisualTime: 0.54,
+  duelBeatMs: 700,
+  tacticCooldownMs: 430,
+  maxHealth: 100,
+  cameraRailMaxX: 0,
+  cameraLookMaxX: 0.85,
+};
+
+const FRONT_GAP_ANGLE = Math.PI * 1.02;
+const FRONT_GAP_CENTER = Math.PI * 0.5;
+const FRONT_GAP_START = FRONT_GAP_CENTER + FRONT_GAP_ANGLE * 0.5;
+const FRONT_CLEAR_ANGLE = Math.PI * 1.18;
+
+const ATTACKS = {
+  punch: {
+    duration: 0.56,
+    windupEnd: 0.24,
+    hitStart: 0.2,
+    hitEnd: 0.39,
+    damage: 9,
+    range: 3.76,
+    knockback: 3.1,
+    launch: 0.2,
+    recovery: 0.3,
+    label: "Sword strike landed",
+  },
+};
+const IMPACT_EFFECT_TIME = 0.52;
+
+const matchState = {
+  isOver: false,
+  winner: null,
+  winnerId: null,
+  spectacleLevel: 1,
+  combo: { owner: null, count: 0, expiresAt: 0 },
+  impact: { strength: 0, timeLeft: 0, kind: "block", direction: 1, position: new THREE.Vector3() },
+  crowdReaction: { timeLeft: 0, duration: 1, strength: 0, angle: 0, kind: "block" },
+  director: { koTime: 0, hitStopTime: 0, shakeTime: 0, shakeDuration: 0.001, shakeStrength: 0, shakeDirection: 1 },
+  assetsReady: false,
+  assetStatus: "loading",
+  fightStarted: false,
+  startedAtEpochMs: Date.now(),
+  startedPerformanceMs: performance.now(),
+  lastExchangeAt: 0,
+  historySaved: false,
+  historySaveState: HISTORY_ENABLED ? "armed" : "disabled",
+  autoRestartAt: 0,
+  decisionFeed: [],
+  crowdSurge: 0,
+};
+
+function ellipsePoint(radiusX, radiusZ, angle, y = 0) {
+  return new THREE.Vector3(Math.cos(angle) * radiusX, y, Math.sin(angle) * radiusZ);
+}
+
+function ellipseTangent(radiusX, radiusZ, angle) {
+  return new THREE.Vector3(-Math.sin(angle) * radiusX, 0, Math.cos(angle) * radiusZ).normalize();
+}
+
+function inwardYaw(point) {
+  return Math.atan2(-point.x, -point.z);
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function damp(current, target, smoothing) {
+  return current + (target - current) * smoothing;
+}
+
+function approach(current, target, maxDelta) {
+  if (current < target) {
+    return Math.min(current + maxDelta, target);
+  }
+  return Math.max(current - maxDelta, target);
+}
+
+function mix(current, target, amount) {
+  return current + (target - current) * amount;
+}
+
+function easeOutQuad(value) {
+  return 1 - (1 - value) * (1 - value);
+}
+
+function easeInQuad(value) {
+  return value * value;
+}
+
+function smoothstep(edge0, edge1, value) {
+  const normalized = clamp((value - edge0) / Math.max(edge1 - edge0, 0.0001), 0, 1);
+  return normalized * normalized * (3 - normalized * 2);
+}
+
+function phasePulse(value, start, peak, end) {
+  if (value <= start || value >= end) {
+    return 0;
+  }
+  if (value <= peak) {
+    return smoothstep(start, peak, value);
+  }
+  return 1 - smoothstep(peak, end, value);
+}
+
+function roundNumber(value, digits = 2) {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function isInAngularGap(angle, center, width) {
+  const delta = Math.atan2(Math.sin(angle - center), Math.cos(angle - center));
+  return Math.abs(delta) <= width * 0.5;
+}
+
+function isInFrontGap(angle) {
+  return isInAngularGap(angle, FRONT_GAP_CENTER, FRONT_GAP_ANGLE);
+}
+
+function isInFrontClearLane(angle) {
+  return isInAngularGap(angle, FRONT_GAP_CENTER, FRONT_CLEAR_ANGLE);
+}
+
+function canAttackNow(player) {
+  return (
+    !matchState.isOver &&
+    !player.ko &&
+    player.attackCooldown <= 0 &&
+    !player.attack &&
+    player.hurtTimer <= 0 &&
+    player.blockTimer <= 0.04
+  );
+}
+
+function formatActionLabel(action) {
+  if (!action) {
+    return "idle";
+  }
+  if (action === "attack") {
+    return "Attack";
+  }
+  if (action === "punch") {
+    return "Attack";
+  }
+  if (action === "block") {
+    return "Block";
+  }
+  return `${action}`.replace(/^\w/, (character) => character.toUpperCase());
+}
+
+function formatIntentLabel(intent) {
+  const labels = {
+    pressure: "Pressure",
+    close_range: "Close range",
+    hold_range: "Hold range",
+    bait_whiff: "Bait whiff",
+    punish: "Punish",
+    defend: "Defend",
+    recover: "Recover",
+  };
+  return labels[intent] || "Reading";
+}
+
+function formatConfidence(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return "50%";
+  }
+  return `${Math.round(clamp(numeric, 0, 1) * 100)}%`;
+}
+
+function canonicalReadAction(action) {
+  const normalized = normalizeAiAction(action);
+  return normalized === "punch" ? "attack" : normalized;
+}
+
+function readAccuracyLabel(player) {
+  const total = player.ai.readTotal ?? 0;
+  if (!total) {
+    return "0/0";
+  }
+  return `${player.ai.readCorrect ?? 0}/${total}`;
+}
+
+function readOutcomeLabel(outcome) {
+  if (outcome === "correct") {
+    return "READ CORRECT";
+  }
+  if (outcome === "miss") {
+    return "MISREAD";
+  }
+  return "READ PENDING";
+}
+
+function formatSourceLabel(source) {
+  if (source === "live") {
+    return "live AI";
+  }
+  if (source === "fallback") {
+    return "local fallback";
+  }
+  if (source === "scripted") {
+    return "opening book";
+  }
+  if (source === "disabled") {
+    return "idle";
+  }
+  if (source === "combat") {
+    return "combat read";
+  }
+  return source || "system";
+}
+
+function syncPlanReadout(player, planTextEl, readTextEl) {
+  if (!planTextEl || !readTextEl) {
+    return;
+  }
+
+  const intent = formatIntentLabel(player.ai.lastIntent);
+  const target = Number.isFinite(player.ai.targetRange) ? ` @ ${player.ai.targetRange.toFixed(1)}m` : "";
+  const planLine = `Plan: ${intent}${target}`;
+  const readLine = `Read: ${formatActionLabel(player.ai.predictedOpponentAction)} ${formatConfidence(
+    player.ai.predictionConfidence,
+  )} · ${readAccuracyLabel(player)}`;
+
+  if (planTextEl.textContent !== planLine) {
+    planTextEl.textContent = planLine;
+  }
+  if (readTextEl.textContent !== readLine) {
+    readTextEl.textContent = readLine;
+  }
+  readTextEl.dataset.outcome = player.ai.lastReadOutcome ?? "pending";
+}
+
+function brandDisplayLabel(controller) {
+  if (controller?.provider === "openai") {
+    return "OpenAI GPT";
+  }
+  if (controller?.provider === "anthropic") {
+    return "Anthropic Claude";
+  }
+  return controller?.displayName || controller?.label || "AI Fighter";
+}
+
+function modelLineFor(player) {
+  const controller = player.controller;
+  const model = controller?.model || "model not set";
+  if (TEST_MODE) {
+    return `${model} • test mode — no API calls`;
+  }
+  if (!controller?.configured) {
+    return `${model} • LOCAL FALLBACK — no API key`;
+  }
+  if (player.ai.liveDegraded) {
+    return `${model} • API DOWN — local fallback driving`;
+  }
+  return `${model} • live`;
+}
+
+function syncModelLine(player, modelTextEl, panelEl) {
+  const line = modelLineFor(player);
+  if (modelTextEl.dataset.line !== line) {
+    modelTextEl.dataset.line = line;
+    modelTextEl.textContent = line;
+  }
+  const apiDown = Boolean(!TEST_MODE && player.controller?.configured && player.ai.liveDegraded);
+  const notLive = Boolean(!TEST_MODE && (!player.controller?.configured || player.ai.liveDegraded));
+  modelTextEl.classList.toggle("api-down", apiDown);
+  modelTextEl.classList.toggle("not-live", notLive && !apiDown);
+  panelEl?.classList.toggle("api-down", apiDown);
+}
+
+function renderDecisionFeed() {
+  if (!decisionFeedListEl) {
+    return;
+  }
+
+  decisionFeedListEl.replaceChildren(
+    ...matchState.decisionFeed.map((item, index) => {
+      const card = document.createElement("li");
+      card.className = `decision-card decision-card-${item.side ?? "left"}`;
+      if (item.type) {
+        card.classList.add(`decision-card-${item.type}`);
+      }
+      if (index === 0) {
+        card.classList.add("is-newest");
+      }
+      card.style.setProperty("--age", String(index));
+
+      const head = document.createElement("div");
+      head.className = "decision-card-head";
+
+      const action = document.createElement("strong");
+      action.className = "decision-card-action";
+      action.textContent = item.action;
+
+      const meta = document.createElement("span");
+      meta.className = "decision-card-meta";
+
+      const fighter = document.createElement("span");
+      fighter.className = "decision-card-fighter";
+      fighter.textContent = item.fighter;
+      meta.append(fighter);
+
+      if ((item.count ?? 1) > 1) {
+        const count = document.createElement("span");
+        count.className = "decision-card-count";
+        count.textContent = `×${item.count}`;
+        meta.append(count);
+      }
+
+      head.append(action, meta);
+
+      const detail = document.createElement("span");
+      detail.className = "decision-card-detail";
+      detail.textContent = item.read || item.note || item.source || "";
+
+      card.append(head, detail);
+      return card;
+    }),
+  );
+}
+
+const FEED_MAX = 5;
+
+function feedSignature(entry) {
+  return `${entry.side}::${entry.type}::${entry.action}::${entry.read ?? ""}`;
+}
+
+function commitFeedEntry(entry) {
+  entry.sig = feedSignature(entry);
+  entry.count = 1;
+  const feed = matchState.decisionFeed;
+  const head = feed[0];
+  if (head && head.sig === entry.sig) {
+    head.count = (head.count ?? 1) + 1;
+    head.id = entry.id;
+    head.source = entry.source;
+    head.note = entry.note;
+  } else {
+    feed.unshift(entry);
+  }
+  matchState.decisionFeed = feed.slice(0, FEED_MAX);
+  renderDecisionFeed();
+}
+
+function pushDecisionFeed(player, action, result) {
+  if (!decisionFeedListEl) {
+    return;
+  }
+
+  const source = result?.source ?? player.ai.lastSource ?? "fallback";
+  if (source === "fallback" && (action === "left" || action === "right" || action === "idle")) {
+    return;
+  }
+
+  const entry = {
+    id: `${player.id}-${performance.now().toFixed(1)}`,
+    side: player.id === "p1" ? "left" : "right",
+    type: "decision",
+    fighter: brandDisplayLabel(player.controller),
+    action: formatActionLabel(action),
+    read: `${formatIntentLabel(result?.intent ?? player.ai.lastIntent)} • expects ${formatActionLabel(
+      result?.predictedOpponentAction ?? player.ai.predictedOpponentAction,
+    )} ${formatConfidence(result?.predictionConfidence ?? player.ai.predictionConfidence)}`,
+    note: result?.publicNote ?? player.ai.publicNote ?? "",
+    source: formatSourceLabel(source),
+  };
+  commitFeedEntry(entry);
+}
+
+function pushReadOutcomeFeed(player, observedAction, correct) {
+  if (!decisionFeedListEl) {
+    return;
+  }
+
+  const entry = {
+    id: `${player.id}-read-${performance.now().toFixed(1)}`,
+    side: player.id === "p1" ? "left" : "right",
+    type: correct ? "read-correct" : "read-miss",
+    fighter: brandDisplayLabel(player.controller),
+    action: correct ? "READ CORRECT" : "MISREAD",
+    source: readAccuracyLabel(player),
+    read: `Expected ${formatActionLabel(player.ai.predictedOpponentAction)} • saw ${formatActionLabel(observedAction)}`,
+    note: player.ai.publicNote ?? "",
+  };
+  commitFeedEntry(entry);
+}
+
+function formatStatusLine(player) {
+  if (player.ai.pending) {
+    return "Status: Thinking...";
+  }
+
+  const sourceLabel = formatSourceLabel(player.ai.lastSource);
+  const latencyLabel = player.ai.lastLatencyMs > 0 ? ` • ${player.ai.lastLatencyMs}ms` : "";
+  const readLabel = player.ai.readTotal > 0 ? ` • ${readOutcomeLabel(player.ai.lastReadOutcome)} ${readAccuracyLabel(player)}` : "";
+  return `Status: ${sourceLabel}${latencyLabel}${readLabel} • ${player.ai.lastNote}`;
+}
+
+function createRadialTexture({
+  size = 256,
+  innerColor = "rgba(255,255,255,1)",
+  outerColor = "rgba(255,255,255,0)",
+  innerStop = 0.08,
+  outerStop = 1,
+}) {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = size;
+  canvasEl.height = size;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  const gradient = context.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * innerStop,
+    size * 0.5,
+    size * 0.5,
+    size * 0.5 * outerStop,
+  );
+  gradient.addColorStop(0, innerColor);
+  gradient.addColorStop(0.36, innerColor);
+  gradient.addColorStop(1, outerColor);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, size, size);
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createBeamTexture() {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 128;
+  canvasEl.height = 512;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  const gradient = context.createLinearGradient(0, 0, 0, 512);
+  gradient.addColorStop(0, "rgba(255, 242, 210, 0)");
+  gradient.addColorStop(0.16, "rgba(255, 238, 202, 0.4)");
+  gradient.addColorStop(0.5, "rgba(255, 219, 165, 1)");
+  gradient.addColorStop(0.88, "rgba(255, 215, 150, 0.22)");
+  gradient.addColorStop(1, "rgba(255, 210, 140, 0)");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 128, 512);
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createSlashTexture() {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 512;
+  canvasEl.height = 128;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  const gradient = context.createLinearGradient(0, 0, 512, 0);
+  gradient.addColorStop(0, "rgba(255, 245, 220, 0)");
+  gradient.addColorStop(0.18, "rgba(255, 246, 226, 0.6)");
+  gradient.addColorStop(0.52, "rgba(255, 205, 130, 1)");
+  gradient.addColorStop(0.82, "rgba(255, 180, 100, 0.2)");
+  gradient.addColorStop(1, "rgba(255, 170, 90, 0)");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 512, 128);
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createBloodSpatterTexture() {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 384;
+  canvasEl.height = 192;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  context.clearRect(0, 0, canvasEl.width, canvasEl.height);
+
+  // Blood soaking into sand: a broad faint absorption halo first (damp sand
+  // discolors well beyond the liquid), then a dark dried-maroon core. No
+  // bright reds — wet blood on ochre sand reads nearly brown.
+  const haloGradient = context.createRadialGradient(160, 92, 12, 160, 92, 130);
+  haloGradient.addColorStop(0, "rgba(96, 48, 26, 0.4)");
+  haloGradient.addColorStop(0.55, "rgba(88, 42, 22, 0.26)");
+  haloGradient.addColorStop(1, "rgba(80, 38, 20, 0)");
+  context.fillStyle = haloGradient;
+  context.beginPath();
+  context.ellipse(162, 95, 122, 58, -0.08, 0, Math.PI * 2);
+  context.fill();
+
+  const coreGradient = context.createRadialGradient(160, 92, 6, 160, 92, 96);
+  coreGradient.addColorStop(0, "rgba(74, 12, 9, 0.85)");
+  coreGradient.addColorStop(0.45, "rgba(66, 11, 8, 0.62)");
+  coreGradient.addColorStop(0.78, "rgba(58, 14, 8, 0.3)");
+  coreGradient.addColorStop(1, "rgba(52, 14, 8, 0)");
+  context.fillStyle = coreGradient;
+  context.beginPath();
+  context.ellipse(162, 95, 88, 40, -0.08, 0, Math.PI * 2);
+  context.fill();
+
+  const droplets = [
+    [58, 74, 16, 8, -0.2, 0.42],
+    [88, 116, 12, 6, 0.35, 0.38],
+    [118, 52, 9, 5, -0.5, 0.32],
+    [238, 64, 14, 7, 0.18, 0.4],
+    [264, 112, 18, 8, -0.32, 0.44],
+    [304, 88, 10, 5, 0.2, 0.32],
+    [330, 126, 6, 4, -0.15, 0.26],
+    [34, 102, 6, 4, 0.1, 0.24],
+    [206, 138, 7, 4, 0.6, 0.28],
+  ];
+
+  for (const [x, y, radiusX, radiusY, rotation, alpha] of droplets) {
+    const dropGradient = context.createRadialGradient(x, y, 1, x, y, Math.max(radiusX, radiusY) * 1.4);
+    dropGradient.addColorStop(0, `rgba(64, 11, 8, ${alpha})`);
+    dropGradient.addColorStop(0.7, `rgba(70, 26, 14, ${alpha * 0.5})`);
+    dropGradient.addColorStop(1, "rgba(70, 26, 14, 0)");
+    context.fillStyle = dropGradient;
+    context.beginPath();
+    context.ellipse(x, y, radiusX * 1.4, radiusY * 1.4, rotation, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  context.strokeStyle = "rgba(58, 10, 7, 0.4)";
+  context.lineWidth = 7;
+  context.lineCap = "round";
+  for (const [startX, startY, endX, endY] of [
+    [118, 94, 52, 78],
+    [196, 88, 284, 58],
+    [182, 105, 308, 128],
+    [142, 116, 82, 142],
+  ]) {
+    context.beginPath();
+    context.moveTo(startX, startY);
+    context.quadraticCurveTo((startX + endX) * 0.5, startY + (endY - startY) * 0.2, endX, endY);
+    context.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createBloodDropTexture() {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 128;
+  canvasEl.height = 128;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  context.clearRect(0, 0, 128, 128);
+
+  const stain = context.createRadialGradient(64, 66, 2, 64, 66, 44);
+  stain.addColorStop(0, "rgba(82, 10, 7, 0.9)");
+  stain.addColorStop(0.48, "rgba(88, 14, 9, 0.62)");
+  stain.addColorStop(0.74, "rgba(74, 21, 12, 0.34)");
+  stain.addColorStop(1, "rgba(74, 21, 12, 0)");
+  context.fillStyle = stain;
+  context.beginPath();
+  context.ellipse(64, 66, 34, 22, -0.22, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = "rgba(45, 5, 4, 0.48)";
+  for (const [x, y, rx, ry, rot] of [
+    [44, 59, 9, 5, -0.5],
+    [64, 67, 16, 9, -0.16],
+    [82, 73, 10, 5, 0.32],
+    [96, 52, 5, 3, 0.18],
+  ]) {
+    context.beginPath();
+    context.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  context.strokeStyle = "rgba(56, 7, 5, 0.42)";
+  context.lineWidth = 5;
+  context.lineCap = "round";
+  for (const [sx, sy, ex, ey] of [
+    [63, 68, 28, 58],
+    [68, 66, 104, 80],
+  ]) {
+    context.beginPath();
+    context.moveTo(sx, sy);
+    context.quadraticCurveTo((sx + ex) * 0.5, sy + (ey - sy) * 0.1, ex, ey);
+    context.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createSandMarkTexture(kind = "footprint") {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 256;
+  canvasEl.height = 256;
+  const context = canvasEl.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas texture context unavailable.");
+  }
+
+  context.clearRect(0, 0, 256, 256);
+  context.lineCap = "round";
+  context.lineJoin = "round";
+
+  if (kind === "scuff") {
+    for (let index = 0; index < 7; index += 1) {
+      const y = 90 + index * 12 + Math.sin(index * 1.7) * 8;
+      const alpha = 0.16 - index * 0.012;
+      context.strokeStyle = `rgba(78, 47, 24, ${alpha})`;
+      context.lineWidth = 7 - index * 0.45;
+      context.beginPath();
+      context.moveTo(42, y);
+      context.bezierCurveTo(82, y - 24, 142, y + 20, 214, y - 10);
+      context.stroke();
+    }
+  } else if (kind === "impact") {
+    const gradient = context.createRadialGradient(128, 128, 4, 128, 128, 120);
+    gradient.addColorStop(0, "rgba(78, 45, 22, 0.32)");
+    gradient.addColorStop(0.52, "rgba(92, 55, 27, 0.18)");
+    gradient.addColorStop(1, "rgba(92, 55, 27, 0)");
+    context.fillStyle = gradient;
+    context.beginPath();
+    context.ellipse(128, 128, 104, 58, -0.18, 0, Math.PI * 2);
+    context.fill();
+
+    context.strokeStyle = "rgba(64, 39, 20, 0.13)";
+    context.lineWidth = 5;
+    for (let index = 0; index < 9; index += 1) {
+      const angle = index * 0.68;
+      context.beginPath();
+      context.moveTo(128 + Math.cos(angle) * 18, 128 + Math.sin(angle) * 10);
+      context.lineTo(128 + Math.cos(angle) * (62 + index * 4), 128 + Math.sin(angle) * (28 + index * 3));
+      context.stroke();
+    }
+  } else {
+    const soleGradient = context.createRadialGradient(128, 128, 4, 128, 128, 92);
+    soleGradient.addColorStop(0, "rgba(70, 42, 22, 0.34)");
+    soleGradient.addColorStop(0.62, "rgba(88, 52, 26, 0.2)");
+    soleGradient.addColorStop(1, "rgba(88, 52, 26, 0)");
+    context.fillStyle = soleGradient;
+    context.beginPath();
+    context.ellipse(128, 134, 44, 86, -0.08, 0, Math.PI * 2);
+    context.fill();
+
+    context.fillStyle = "rgba(56, 34, 18, 0.17)";
+    for (let index = 0; index < 5; index += 1) {
+      context.beginPath();
+      context.ellipse(83 + index * 20, 52 + Math.abs(index - 2) * 4, 8, 10, 0, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    context.strokeStyle = "rgba(255, 229, 181, 0.05)";
+    context.lineWidth = 5;
+    context.beginPath();
+    context.ellipse(128, 135, 38, 76, -0.08, 0.24, Math.PI * 1.7);
+    context.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const softDiscTexture = createRadialTexture({
+  innerColor: "rgba(255, 232, 186, 1)",
+  outerColor: "rgba(255, 232, 186, 0)",
+  innerStop: 0.02,
+  outerStop: 1,
+});
+const smokeTexture = createRadialTexture({
+  innerColor: "rgba(226, 185, 118, 0.9)",
+  outerColor: "rgba(226, 185, 118, 0)",
+  innerStop: 0.08,
+  outerStop: 1,
+});
+const beamTexture = createBeamTexture();
+const slashTexture = createSlashTexture();
+const bloodSpatterTexture = createBloodSpatterTexture();
+const bloodDropTexture = createBloodDropTexture();
+const footprintTexture = createSandMarkTexture("footprint");
+const scuffTexture = createSandMarkTexture("scuff");
+const impactSandTexture = createSandMarkTexture("impact");
+
+function configureRepeatTexture(texture, repeatX, repeatY, { srgb = true } = {}) {
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(repeatX, repeatY);
+  if (srgb) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+  }
+  texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+  return texture;
+}
+
+function noiseHash2(x, y, seed) {
+  const s = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function periodicValueNoise(x, y, period, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const wrap = (value) => ((value % period) + period) % period;
+  const a = noiseHash2(wrap(xi), wrap(yi), seed);
+  const b = noiseHash2(wrap(xi + 1), wrap(yi), seed);
+  const c = noiseHash2(wrap(xi), wrap(yi + 1), seed);
+  const d = noiseHash2(wrap(xi + 1), wrap(yi + 1), seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+function tileableFbm(u, v, baseCells, octaves, seed) {
+  let total = 0;
+  let amplitude = 0.5;
+  let normalizer = 0;
+  let cells = baseCells;
+  for (let octave = 0; octave < octaves; octave += 1) {
+    total += periodicValueNoise(u * cells, v * cells, cells, seed + octave * 19.7) * amplitude;
+    normalizer += amplitude;
+    amplitude *= 0.55;
+    cells *= 2;
+  }
+  return total / normalizer;
+}
+
+function createHeightField(size, sampler) {
+  const field = new Float32Array(size * size);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      field[y * size + x] = sampler(x / size, y / size);
+    }
+  }
+  return field;
+}
+
+function fieldToCanvas(field, size, colorize) {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = size;
+  canvasEl.height = size;
+  const context = canvasEl.getContext("2d");
+  const image = context.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const fieldIndex = y * size + x;
+      const index = fieldIndex * 4;
+      const [r, g, b] = colorize(field[fieldIndex], x / size, y / size);
+      data[index] = r;
+      data[index + 1] = g;
+      data[index + 2] = b;
+      data[index + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  return canvasEl;
+}
+
+function lerpChannel(a, b, t) {
+  return Math.round(a + (b - a) * t);
+}
+
+function fieldToNormalCanvas(field, size, strength) {
+  // Wrap-aware Sobel so the tangent-space normal map tiles like its source field.
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = size;
+  canvasEl.height = size;
+  const context = canvasEl.getContext("2d");
+  const image = context.createImageData(size, size);
+  const data = image.data;
+  for (let y = 0; y < size; y += 1) {
+    const ym = ((y - 1 + size) % size) * size;
+    const yp = ((y + 1) % size) * size;
+    const yc = y * size;
+    for (let x = 0; x < size; x += 1) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dx = (field[yc + xp] - field[yc + xm]) * strength;
+      const dy = (field[yp + x] - field[ym + x]) * strength;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const index = (yc + x) * 4;
+      data[index] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      data[index + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
+      data[index + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      data[index + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  return canvasEl;
+}
+
+function instancedCanvasTexture(canvasEl, repeatX, repeatY, { srgb = true } = {}) {
+  const texture = new THREE.CanvasTexture(canvasEl);
+  return configureRepeatTexture(texture, repeatX, repeatY, { srgb });
+}
+
+function createProceduralTextureSet() {
+  const size = 512;
+
+  // Arena sand (1024px): large damp/dry basins, trampled blotches, warped
+  // rake lines from the arena crew, per-grain speckle, and embedded pebbles
+  // (dark grit plus the occasional pale quartz). Roughness carries grain
+  // glints; the normal map carries rake furrows and pebble relief.
+  const sandSize = 1024;
+  const pebbleField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 210, 1, 57));
+  const pebbleAt = (u, v) =>
+    pebbleField[Math.min(Math.floor(v * sandSize), sandSize - 1) * sandSize + Math.min(Math.floor(u * sandSize), sandSize - 1)];
+  const sandField = createHeightField(sandSize, (u, v) => {
+    const basins = tileableFbm(u, v, 3, 3, 23);
+    const trample = tileableFbm(u, v, 14, 3, 83);
+    const rakeWarp = tileableFbm(u, v, 5, 2, 31);
+    // rake now reads across the whole floor: a subtle baseline everywhere plus
+    // a stronger pass where the mask peaks — finer lines (freq 52 -> 68)
+    const rakeMask = 0.4 + smoothstep(0.4, 0.64, tileableFbm(u, v, 4, 2, 101)) * 0.6;
+    const rake = (Math.sin((v + rakeWarp * 0.18) * Math.PI * 68 + u * 7) * 0.5 + 0.5) * rakeMask;
+    const crossRake = (Math.sin((u + rakeWarp * 0.14) * Math.PI * 44 + v * 5) * 0.5 + 0.5) * rakeMask * 0.4;
+    // crisper per-grain speckle (2 -> 3 octaves) plus a fine micro pass so the
+    // sand stops reading as soft blur
+    const grain = tileableFbm(u, v, 240, 3, 11);
+    const microGrain = tileableFbm(u, v, 360, 2, 29);
+    // long wind-blown drag furrows: 3 low-frequency periodic ridges
+    const furrow =
+      Math.sin(v * Math.PI * 4 + u * 1.1) * 0.5 +
+      Math.sin(v * Math.PI * 6 - u * 0.8) * 0.5 +
+      Math.sin(v * Math.PI * 5 + u * 1.7 + 1.2) * 0.5;
+    const furrowRidge = clamp((furrow / 1.5) * 0.5 + 0.5, 0, 1) * 0.05;
+    let height =
+      basins * 0.26 + trample * 0.24 + rake * 0.17 + crossRake * 0.08 +
+      grain * 0.34 + microGrain * 0.12 + furrowRidge;
+    const pebble = pebbleAt(u, v);
+    if (pebble > 0.84) {
+      height += (pebble - 0.84) * 3.2;
+    }
+    return clamp(height, 0, 1);
+  });
+  const sandCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
+    const warmPatch = tileableFbm(u, v, 2, 2, 47);
+    const dustPatch = tileableFbm(u, v, 6, 2, 53);
+    const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
+    const trampleDark = smoothstep(0.52, 0.78, tileableFbm(u, v, 14, 3, 83));
+    let r = lerpChannel(148, 214, height);
+    let g = lerpChannel(138, 202, height);
+    let b = lerpChannel(120, 180, height);
+    r = clamp(r + warmPatch * 6 - 4 + dustPatch * 2 - 2, 0, 255);
+    g = clamp(g + warmPatch * 3 - 2 + dustPatch * 4 - 2, 0, 255);
+    b = clamp(b + warmPatch * 1.5 - 1 + dustPatch * 12 - 4.5, 0, 255);
+    if (damp > 0) {
+      r = lerpChannel(r, Math.round(r * 0.78), damp);
+      g = lerpChannel(g, Math.round(g * 0.8), damp);
+      b = lerpChannel(b, Math.round(b * 0.82), damp);
+    }
+    if (trampleDark > 0) {
+      r = lerpChannel(r, Math.round(r * 0.72), trampleDark * 0.55);
+      g = lerpChannel(g, Math.round(g * 0.74), trampleDark * 0.55);
+      b = lerpChannel(b, Math.round(b * 0.76), trampleDark * 0.55);
+    }
+    const pebble = pebbleAt(u, v);
+    if (pebble > 0.84) {
+      const t = clamp((pebble - 0.84) * 7, 0, 1);
+      if (noiseHash2(Math.floor(u * 210), Math.floor(v * 210), 77) > 0.75) {
+        r = lerpChannel(r, 214, t * 0.8);
+        g = lerpChannel(g, 206, t * 0.8);
+        b = lerpChannel(b, 192, t * 0.8);
+      } else {
+        r = lerpChannel(r, 96, t * 0.75);
+        g = lerpChannel(g, 82, t * 0.75);
+        b = lerpChannel(b, 66, t * 0.75);
+      }
+    }
+    return [r, g, b];
+  });
+  const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 9);
+  const sandRoughCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
+    const glint = tileableFbm(u, v, 230, 1, 19);
+    const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
+    let gray = 240 - damp * 26;
+    if (glint > 0.82) {
+      gray -= (glint - 0.82) * 420;
+    }
+    gray = Math.round(clamp(gray, 132, 250));
+    return [gray, gray, gray];
+  });
+
+  // Weathered travertine for the seating bowl: banding, pits, hairline fractures.
+  const stoneSize = 1024;
+  const stoneField = createHeightField(stoneSize, (u, v) => {
+    const bands = Math.sin((v + tileableFbm(u, v, 4, 3, 61) * 0.32) * Math.PI * 10) * 0.5 + 0.5;
+    const mottle = tileableFbm(u, v, 9, 4, 41);
+    const pits = tileableFbm(u, v, 60, 2, 71);
+    const fracture = tileableFbm(u, v, 22, 3, 13);
+    let height = mottle * 0.48 + bands * 0.24 + pits * 0.16 + fracture * 0.12;
+    if (pits > 0.76) {
+      height -= (pits - 0.76) * 1.7;
+    }
+    if (fracture < 0.18) {
+      height -= (0.18 - fracture) * 1.2;
+    }
+    return clamp(height, 0, 1);
+  });
+  const stoneCanvas = fieldToCanvas(stoneField, stoneSize, (height, u, v) => {
+    const tint = tileableFbm(u, v, 2, 2, 83);
+    const stain = tileableFbm(u, v, 5, 3, 29);
+    let r = clamp(lerpChannel(126, 202, height) + tint * 7 - 4, 0, 255);
+    let g = clamp(lerpChannel(124, 198, height) + tint * 8 - 4, 0, 255);
+    let b = clamp(lerpChannel(118, 190, height) + tint * 12 - 5, 0, 255);
+    if (stain > 0.62) {
+      const t = clamp((stain - 0.62) * 1.6, 0, 1) * 0.35;
+      r = lerpChannel(r, 92, t);
+      g = lerpChannel(g, 92, t);
+      b = lerpChannel(b, 88, t);
+    }
+    return [r, g, b];
+  });
+  const stoneNormalCanvas = fieldToNormalCanvas(stoneField, stoneSize, 5.2);
+  const stoneRoughCanvas = fieldToCanvas(stoneField, stoneSize, (height) => {
+    const gray = Math.round(clamp(214 + (1 - height) * 34, 180, 248));
+    return [gray, gray, gray];
+  });
+  const stoneBumpCanvas = fieldToCanvas(stoneField, stoneSize, (height) => {
+    const gray = Math.round(height * 255);
+    return [gray, gray, gray];
+  });
+
+  // Running-bond masonry for the retaining wall: recessed mortar joints,
+  // per-block tone shifts, chipped edges, and rain streaking.
+  const blockRows = 5;
+  const blockCols = 6;
+  const blockSize = 1024;
+  const blockField = createHeightField(blockSize, (u, v) => {
+    const row = Math.floor(v * blockRows);
+    const offset = row % 2 === 0 ? 0 : 0.5;
+    const cu = u * blockCols + offset;
+    const col = Math.floor(cu);
+    const fu = cu - col;
+    const fv = v * blockRows - row;
+    const joint = Math.min(
+      Math.min(fu, 1 - fu) * blockCols * 1.9,
+      Math.min(fv, 1 - fv) * blockRows * 3.4,
+      1,
+    );
+    const blockTone = noiseHash2(((col % blockCols) + blockCols) % blockCols, row, 5) * 0.16;
+    const weather = tileableFbm(u, v, 7, 4, 91);
+    const chip = tileableFbm(u, v, 44, 2, 17);
+    let height = 0.3 + Math.pow(joint, 0.65) * 0.42 + blockTone + weather * 0.16;
+    if (chip > 0.8) {
+      height -= (chip - 0.8) * 1.5;
+    }
+    // 7 pilasters per tile (divides repeatX=14 evenly); ~9% width with smoothstep edges
+    const pilasterU = (u * 7) % 1;
+    const pilasterMask = smoothstep(0.0, 0.045, pilasterU) * (1 - smoothstep(0.045, 0.09, pilasterU));
+    height += pilasterMask * 0.12;
+    // cornice band near the top with a recessed groove just below
+    if (v > 0.86) {
+      height += smoothstep(0.86, 0.91, v) * 0.14;
+    }
+    if (v > 0.78 && v < 0.84) {
+      height -= smoothstep(0.78, 0.81, v) * (1 - smoothstep(0.81, 0.84, v)) * 0.1;
+    }
+    // blind-arch lunettes in upper third — 4 per tile (integer for seamless wrap)
+    if (v > 0.62) {
+      const archU = (u * 4) % 1;
+      const archCenter = Math.abs(archU - 0.5) * 2;
+      const archV = (v - 0.62) / 0.38;
+      const archMask = Math.max(0, 1 - Math.sqrt(archCenter * archCenter + Math.pow(archV - 1, 2)) / 1.0);
+      height += smoothstep(0, 0.18, archMask) * 0.07;
+    }
+    return clamp(height, 0, 1);
+  });
+  const blockCanvas = fieldToCanvas(blockField, blockSize, (height, u, v) => {
+    const tint = tileableFbm(u, v, 3, 2, 37);
+    const streak = tileableFbm(u, v, 12, 3, 67);
+    let r = clamp(lerpChannel(108, 196, height) + tint * 7 - 4, 0, 255);
+    let g = clamp(lerpChannel(108, 190, height) + tint * 8 - 4, 0, 255);
+    let b = clamp(lerpChannel(104, 182, height) + tint * 13 - 5, 0, 255);
+    if (streak > 0.55) {
+      const t = clamp((streak - 0.55) * 2.0, 0, 1) * 0.5;
+      r = lerpChannel(r, 82, t);
+      g = lerpChannel(g, 78, t);
+      b = lerpChannel(b, 70, t);
+    }
+    // cool mineral base-wash: low walls keep dusty warmth, upper tiers pick up
+    // more grey-blue sky bounce so stone separates from sand.
+    const coolRise = smoothstep(0.18, 0.9, v);
+    const ochreFade = Math.max(0, 1 - v * 2.6);
+    r = clamp(Math.round(r * (1 - ochreFade * 0.1) + ochreFade * 4 - coolRise * 8), 0, 255);
+    g = clamp(Math.round(g * (1 - ochreFade * 0.05) + ochreFade * 2 + coolRise * 5), 0, 255);
+    b = clamp(Math.round(b + coolRise * 22), 0, 255);
+    return [r, g, b];
+  });
+  const blockNormalCanvas = fieldToNormalCanvas(blockField, blockSize, 6);
+  const blockRoughCanvas = fieldToCanvas(blockField, blockSize, (height) => {
+    const gray = Math.round(clamp(208 + (1 - height) * 40, 178, 250));
+    return [gray, gray, gray];
+  });
+
+  // Worked bronze/steel: brushed grain, hammer dents, tarnish blotches.
+  const metalField = createHeightField(size, (u, v) => {
+    const brush = tileableFbm(u * 0.16, v, 52, 3, 97);
+    const wear = tileableFbm(u, v, 6, 3, 103);
+    const dent = tileableFbm(u, v, 18, 2, 7);
+    let height = brush * 0.5 + wear * 0.32 + dent * 0.18;
+    if (dent > 0.82) {
+      height -= (dent - 0.82) * 1.3;
+    }
+    return clamp(height, 0, 1);
+  });
+  const metalCanvas = fieldToCanvas(metalField, size, (height, u, v) => {
+    const tarnish = tileableFbm(u, v, 4, 2, 113);
+    const gray = lerpChannel(128, 236, height);
+    let r = gray;
+    let g = gray;
+    let b = Math.min(255, gray + 5);
+    if (tarnish > 0.64) {
+      const t = clamp((tarnish - 0.64) * 1.7, 0, 1) * 0.5;
+      r = lerpChannel(r, 142, t);
+      g = lerpChannel(g, 118, t);
+      b = lerpChannel(b, 92, t);
+    }
+    return [r, g, b];
+  });
+  const metalNormalCanvas = fieldToNormalCanvas(metalField, size, 2.6);
+  const metalRoughCanvas = fieldToCanvas(metalField, size, (height, u, v) => {
+    const wearPatch = tileableFbm(u, v, 5, 2, 119);
+    const gray = Math.round(clamp(96 + (1 - height) * 70 + wearPatch * 60, 70, 235));
+    return [gray, gray, gray];
+  });
+  const metalBumpCanvas = fieldToCanvas(metalField, size, (height) => {
+    const gray = Math.round(height * 255);
+    return [gray, gray, gray];
+  });
+
+  // Hammered armor steel: dish marks from the smith's hammer, faint brush
+  // lines, and dull worn patches that break up large plates.
+  const armorField = createHeightField(size, (u, v) => {
+    const hammer = tileableFbm(u, v, 26, 2, 171);
+    const brush = tileableFbm(u * 0.22, v, 64, 2, 173);
+    const wear = tileableFbm(u, v, 5, 3, 179);
+    return clamp(hammer * 0.55 + brush * 0.25 + wear * 0.2, 0, 1);
+  });
+  const armorCanvas = fieldToCanvas(armorField, size, (height, u, v) => {
+    const tarnish = tileableFbm(u, v, 4, 2, 181);
+    let r = lerpChannel(176, 248, height);
+    let g = lerpChannel(176, 248, height);
+    let b = Math.min(255, lerpChannel(180, 250, height) + 3);
+    if (tarnish < 0.34) {
+      const t = clamp((0.34 - tarnish) * 2.2, 0, 1) * 0.4;
+      r = lerpChannel(r, 132, t);
+      g = lerpChannel(g, 126, t);
+      b = lerpChannel(b, 116, t);
+    }
+    return [r, g, b];
+  });
+  const armorNormalCanvas = fieldToNormalCanvas(armorField, size, 2.2);
+  const armorRoughCanvas = fieldToCanvas(armorField, size, (height, u, v) => {
+    const dull = tileableFbm(u, v, 6, 2, 191);
+    const gray = Math.round(clamp(98 + (1 - height) * 64 + dull * 66, 78, 230));
+    return [gray, gray, gray];
+  });
+
+  // Sun-worn skin: pore-level mottle, larger tonal patches, sweat-sheen
+  // roughness breakup so bare torsos stop reading as flat plastic.
+  const skinField = createHeightField(size, (u, v) => {
+    const pores = tileableFbm(u, v, 64, 3, 131);
+    const mottle = tileableFbm(u, v, 9, 3, 137);
+    const fibers = tileableFbm(u, v, 22, 2, 139);
+    return clamp(pores * 0.42 + mottle * 0.42 + fibers * 0.16, 0, 1);
+  });
+  const skinCanvas = fieldToCanvas(skinField, size, (height, u, v) => {
+    const flush = tileableFbm(u, v, 4, 2, 149);
+    const r = clamp(lerpChannel(198, 234, height) + flush * 14 - 7, 0, 255);
+    const g = clamp(lerpChannel(172, 208, height) + flush * 6 - 3, 0, 255);
+    const b = clamp(lerpChannel(150, 186, height) + flush * 2 - 1, 0, 255);
+    return [r, g, b];
+  });
+  const skinBumpCanvas = fieldToCanvas(skinField, size, (height) => {
+    const gray = Math.round(height * 255);
+    return [gray, gray, gray];
+  });
+  const skinRoughCanvas = fieldToCanvas(skinField, size, (height, u, v) => {
+    const sweat = tileableFbm(u, v, 6, 2, 151);
+    const gray = Math.round(clamp(192 - sweat * 74 + height * 34, 104, 235));
+    return [gray, gray, gray];
+  });
+
+  return {
+    armor: instancedCanvasTexture(armorCanvas, 2, 2),
+    armorNormal: instancedCanvasTexture(armorNormalCanvas, 2, 2, { srgb: false }),
+    armorRough: instancedCanvasTexture(armorRoughCanvas, 2, 2, { srgb: false }),
+    skin: instancedCanvasTexture(skinCanvas, 2, 2),
+    skinBump: instancedCanvasTexture(skinBumpCanvas, 2, 2, { srgb: false }),
+    skinRough: instancedCanvasTexture(skinRoughCanvas, 2, 2, { srgb: false }),
+    groundSand: instancedCanvasTexture(sandCanvas, 14, 14),
+    groundSandNormal: instancedCanvasTexture(sandNormalCanvas, 14, 14, { srgb: false }),
+    groundSandRough: instancedCanvasTexture(sandRoughCanvas, 14, 14, { srgb: false }),
+    arenaSand: instancedCanvasTexture(sandCanvas, 10, 8),
+    arenaSandNormal: instancedCanvasTexture(sandNormalCanvas, 10, 8, { srgb: false }),
+    arenaSandRough: instancedCanvasTexture(sandRoughCanvas, 10, 8, { srgb: false }),
+    wallStone: instancedCanvasTexture(blockCanvas, 14, 1.4),
+    wallStoneNormal: instancedCanvasTexture(blockNormalCanvas, 14, 1.4, { srgb: false }),
+    wallStoneRough: instancedCanvasTexture(blockRoughCanvas, 14, 1.4, { srgb: false }),
+    bowlStone: instancedCanvasTexture(stoneCanvas, 22, 2),
+    bowlStoneNormal: instancedCanvasTexture(stoneNormalCanvas, 22, 2, { srgb: false }),
+    bowlStoneRough: instancedCanvasTexture(stoneRoughCanvas, 22, 2, { srgb: false }),
+    seatStone: instancedCanvasTexture(stoneCanvas, 1, 1),
+    seatStoneNormal: instancedCanvasTexture(stoneNormalCanvas, 1, 1, { srgb: false }),
+    seatStoneRough: instancedCanvasTexture(stoneRoughCanvas, 1, 1, { srgb: false }),
+    propStone: instancedCanvasTexture(stoneCanvas, 2, 2),
+    propStoneNormal: instancedCanvasTexture(stoneNormalCanvas, 2, 2, { srgb: false }),
+    propStoneBump: instancedCanvasTexture(stoneBumpCanvas, 2, 2, { srgb: false }),
+    metal: instancedCanvasTexture(metalCanvas, 3, 3),
+    metalNormal: instancedCanvasTexture(metalNormalCanvas, 3, 3, { srgb: false }),
+    metalRough: instancedCanvasTexture(metalRoughCanvas, 3, 3, { srgb: false }),
+    metalBump: instancedCanvasTexture(metalBumpCanvas, 3, 3, { srgb: false }),
+  };
+}
+
+const proceduralTextures = createProceduralTextureSet();
+
+// Final filmic grade applied after tone mapping: a restrained S-curve,
+// light split-tone, soft vignette, and fine grain. Keep lens artifacts subtle
+// so UI text and arena edges stay crisp.
+const CinematicGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    time: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    varying vec2 vUv;
+
+    float hash(vec2 p) {
+      p = fract(p * vec2(443.897, 441.423));
+      p += dot(p, p + 19.19);
+      return fract(p.x * p.y);
+    }
+
+    void main() {
+      vec2 centered = vUv - 0.5;
+      float r2 = dot(centered, centered);
+
+      vec2 caOffset = centered * r2 * 0.0028;
+      vec3 color = vec3(
+        texture2D(tDiffuse, vUv + caOffset).r,
+        texture2D(tDiffuse, vUv).g,
+        texture2D(tDiffuse, vUv - caOffset).b
+      );
+
+      color = mix(color, color * color * (3.0 - 2.0 * color), 0.12);
+      float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      color = mix(vec3(luma), color, 1.08);
+
+      // filmic split-tone: shadows drift cool, highlights stay sunlit without
+      // pushing the whole scene into yellow.
+      float tone = smoothstep(0.2, 0.75, luma);
+      color *= mix(vec3(0.93, 0.98, 1.08), vec3(1.03, 1.0, 0.96), tone);
+
+      float focus = 1.0 - smoothstep(0.04, 0.5, distance(vUv, vec2(0.5, 0.46)));
+      color *= 1.0 + focus * 0.015;
+      color *= 1.0 - smoothstep(0.16, 0.86, r2) * 0.16;
+
+      // gentle S-curve contrast
+      color = clamp((color - 0.5) * 1.07 + 0.495, 0.0, 1.0);
+
+      float grain = hash(vUv * vec2(1287.4, 718.2) + fract(time * 61.7)) - 0.5;
+      color += grain * 0.012 * (0.35 + 0.65 * (1.0 - clamp(luma, 0.0, 1.0)));
+
+      gl_FragColor = vec4(color, 1.0);
+    }
+  `,
+};
+
+// Idempotent helper: constructs the GTAO pass if it isn't already present
+// and inserts it at index 1 (after RenderPass, before bloom) so late-resolving
+// presets (e.g. cinematic loaded from manifest) get the same pass order as an
+// upfront gtao:true preset.
+function ensureGtaoPass() {
+  // Retired in favor of the bokeh DoF pass: both cost a geometry/depth
+  // pre-pass, and DoF blurs exactly the far-field contact regions where
+  // GTAO was visible — running both dropped 60fps to 42 for no visible gain.
+  return;
+  if (!composer) {
+    return;
+  }
+  const alreadyPresent = composer.passes.some((p) => p instanceof GTAOPass);
+  if (alreadyPresent) {
+    return;
+  }
+  // Ground-truth ambient occlusion (cinematic preset only): the extra
+  // geometry pre-pass costs too many draw calls for a guaranteed 60fps on
+  // integrated GPUs, so the default preset skips it. Runs at half
+  // resolution — the upscale doubles as a soft blur.
+  const gtaoPass = new GTAOPass(scene, camera, Math.ceil(window.innerWidth / 2), Math.ceil(window.innerHeight / 2));
+  gtaoPass.output = GTAOPass.OUTPUT.Default;
+  gtaoPass.updateGtaoMaterial({
+    radius: sceneQuality.gtaoRadius ?? 0.55,
+    distanceExponent: 1.2,
+    thickness: 1,
+    scale: 1.1,
+    samples: 8,
+    distanceFallOff: 1,
+    screenSpaceRadius: false,
+  });
+  gtaoPass.blendIntensity = sceneQuality.gtaoBlendIntensity ?? 0.65;
+  const gtaoSetSize = gtaoPass.setSize.bind(gtaoPass);
+  gtaoPass.setSize = (width, height) => gtaoSetSize(Math.ceil(width / 2), Math.ceil(height / 2));
+  // Insert after RenderPass (index 0) so bloom and grade still follow it.
+  composer.insertPass(gtaoPass, 1);
+}
+
+function setupPostProcessing() {
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  if (sceneQuality.gtao) {
+    ensureGtaoPass();
+  }
+  bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    sceneQuality.bloomStrength,
+    sceneQuality.bloomRadius,
+    sceneQuality.bloomThreshold,
+  );
+  composer.addPass(bloomPass);
+  // Depth-of-field retired: far-distance fog now provides depth separation,
+  // and dropping the DoF pre-pass removes the mid-ground mush + buys fps.
+  composer.addPass(new OutputPass());
+  gradePass = new ShaderPass(CinematicGradeShader);
+  composer.addPass(gradePass);
+}
+
+function updateQualityPreset(preset) {
+  sceneQuality = { ...sceneQuality, ...preset };
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, sceneQuality.pixelRatioMax));
+  if (typeof lighting !== "undefined" && lighting?.sunLight) {
+    lighting.sunLight.shadow.mapSize.set(sceneQuality.shadowMapSize, sceneQuality.shadowMapSize);
+  }
+  if (bloomPass) {
+    bloomPass.strength = sceneQuality.bloomStrength;
+    bloomPass.radius = sceneQuality.bloomRadius;
+    bloomPass.threshold = sceneQuality.bloomThreshold;
+  }
+}
+
+function tagAnimatedCloth(mesh, { phase = 0, amplitude = 0.03 } = {}) {
+  if (!mesh?.geometry?.attributes?.position) {
+    return mesh;
+  }
+  mesh.geometry = mesh.geometry.clone();
+  mesh.userData.base = Float32Array.from(mesh.geometry.attributes.position.array);
+  mesh.userData.phase = phase;
+  mesh.userData.amplitude = amplitude;
+  return mesh;
+}
+
+// Shared arena wind: a slow weather swell with gust fronts layered on top, so
+// every cloth in the bowl breathes coherently instead of waving independently.
+const WIND = { gust: 0.6, low: 0.6 };
+
+function sampleWind(elapsed) {
+  const swell = Math.sin(elapsed * 0.16 + 1.3) * 0.5 + 0.5;
+  const gusts = Math.sin(elapsed * 0.47 + Math.sin(elapsed * 0.23) * 1.7) * 0.5 + 0.5;
+  const flutter = Math.sin(elapsed * 1.31 + Math.sin(elapsed * 0.71) * 2.2) * 0.5 + 0.5;
+  WIND.low = 0.25 + swell * 0.45;
+  WIND.gust = clamp(0.18 + swell * 0.3 + gusts * gusts * 0.55 + flutter * 0.18, 0.12, 1.25);
+  return WIND;
+}
+
+// Pinned-edge cloth response: vertices stay fixed at the mounted (top) edge and
+// gain freedom toward the hem, with waves traveling down the cloth, gust
+// pressure bowing the free end downwind, and loose corners curling.
+function applyClothWind(mesh, elapsed, gust, { speed = 1.6, amplitude = 0.14, waveLength = 3.2, billow = 0.3, phase = 0 } = {}) {
+  const positions = mesh.geometry?.attributes?.position;
+  const base = mesh.userData.base;
+  if (!positions || !base) {
+    return;
+  }
+  if (mesh.userData.clothSpan === undefined) {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let maxX = 0.001;
+    for (let index = 0; index < positions.count; index += 1) {
+      const y = base[index * 3 + 1];
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      maxX = Math.max(maxX, Math.abs(base[index * 3]));
+    }
+    mesh.userData.clothMaxY = maxY;
+    mesh.userData.clothHalfWidth = maxX;
+    mesh.userData.clothSpan = Math.max(maxY - minY, 0.001);
+  }
+  const maxY = mesh.userData.clothMaxY;
+  const span = mesh.userData.clothSpan;
+  const halfWidth = mesh.userData.clothHalfWidth;
+  const energy = 0.45 + gust * 0.9;
+  for (let index = 0; index < positions.count; index += 1) {
+    const x = base[index * 3];
+    const y = base[index * 3 + 1];
+    const z = base[index * 3 + 2];
+    const pin = clamp((maxY - y) / span, 0, 1);
+    const sway = pin * Math.sqrt(pin);
+    const travel = elapsed * speed * (0.8 + gust * 0.5) - pin * waveLength + phase;
+    const wave = Math.sin(travel) * amplitude * sway * energy;
+    const cross = Math.sin(travel * 0.62 + x * 1.7) * amplitude * 0.45 * sway * energy;
+    const edge = Math.abs(x) / halfWidth;
+    const curl = Math.sin(elapsed * speed * 2.3 + x * 2.6 + phase) * amplitude * 0.5 * sway * edge * edge * gust;
+    const stream = gust * billow * sway;
+    positions.setXYZ(
+      index,
+      x + wave * 0.3,
+      y + Math.abs(wave + stream) * pin * 0.22,
+      z + wave + cross + curl + stream,
+    );
+  }
+  positions.needsUpdate = true;
+}
+
+function cloneMaterialIfNeeded(mesh) {
+  if (!mesh?.isMesh || !mesh.material) {
+    return;
+  }
+  if (Array.isArray(mesh.material)) {
+    mesh.material = mesh.material.map((material) => material.clone());
+    return;
+  }
+  mesh.material = mesh.material.clone();
+}
+
+setupPostProcessing();
+
+function buildSky() {
+  const skyDome = new THREE.Mesh(
+    new THREE.SphereGeometry(260, 48, 24),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(0x2f6fa8) },
+        horizonColor: { value: new THREE.Color(0xb7a18d) },
+        hazeColor: { value: new THREE.Color(0xb99474) },
+        sunColor: { value: new THREE.Color(0xffc07a) },
+        sunDirection: { value: new THREE.Vector3(40, 14, 16).normalize() },
+        time: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldPosition;
+        void main() {
+          vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+          vWorldPosition = worldPosition.xyz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vWorldPosition;
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 hazeColor;
+        uniform vec3 sunColor;
+        uniform vec3 sunDirection;
+        uniform float time;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(234.34, 435.345));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbm(vec2 p) {
+          float total = 0.0;
+          float amplitude = 0.52;
+          for (int i = 0; i < 5; i++) {
+            total += valueNoise(p) * amplitude;
+            p = p * 2.06 + vec2(13.7, 7.1);
+            amplitude *= 0.5;
+          }
+          return total;
+        }
+
+        void main() {
+          vec3 dir = normalize(vWorldPosition);
+          float heightMix = smoothstep(-0.06, 0.72, dir.y);
+          vec3 color = mix(horizonColor, topColor, heightMix);
+
+          // warm dusty haze hugging the horizon
+          float haze = 1.0 - smoothstep(0.0, 0.26, dir.y);
+          color = mix(color, hazeColor, haze * 0.24);
+
+          float sunAmount = clamp(dot(dir, sunDirection), 0.0, 1.0);
+
+          float antiSun = clamp(dot(dir, -sunDirection), 0.0, 1.0);
+          color = mix(color, vec3(0.145, 0.290, 0.431), antiSun * 0.12);
+
+          // drifting cumulus layer
+          vec2 cloudUv = dir.xz / max(dir.y + 0.16, 0.09);
+          float cloudField = fbm(cloudUv * 1.35 + vec2(time * 0.011, time * 0.004));
+          float cloudDetail = fbm(cloudUv * 3.4 - vec2(time * 0.017, time * 0.006));
+          float cloudShape = cloudField * 0.72 + cloudDetail * 0.28;
+          float cloudMask = smoothstep(0.5, 0.78, cloudShape) * smoothstep(0.015, 0.14, dir.y);
+          float cloudShade = smoothstep(0.42, 0.88, cloudShape);
+          vec3 cloudColor = mix(vec3(1.0, 0.99, 0.965), vec3(0.74, 0.77, 0.83), cloudShade);
+          cloudColor = mix(cloudColor, vec3(0.95, 0.84, 0.70), sunAmount * 0.34);
+          cloudColor += sunColor * pow(sunAmount, 5.0) * 0.18;
+          color = mix(color, cloudColor, cloudMask * 0.68);
+
+          // sun glow and disc
+          float glow = pow(sunAmount, 14.0) * 0.32 + pow(sunAmount, 80.0) * 0.38;
+          float disc = smoothstep(0.99935, 0.99965, sunAmount);
+          color += sunColor * glow * (1.0 - cloudMask * 0.7);
+          color += sunColor * disc * 3.0 * (1.0 - cloudMask);
+
+          gl_FragColor = vec4(color, 1.0);
+        }
+      `,
+    }),
+  );
+  skyDome.frustumCulled = false;
+  scene.add(skyDome);
+
+  const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x565247, 0.38);
+  scene.add(hemi);
+
+  const sunLight = new THREE.DirectionalLight(0xffbf82, 2.35);
+  sunLight.position.set(40, 14, 16);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(sceneQuality.shadowMapSize, sceneQuality.shadowMapSize);
+  sunLight.shadow.camera.near = 1;
+  sunLight.shadow.camera.far = 180;
+  sunLight.shadow.camera.left = -32;
+  sunLight.shadow.camera.right = 32;
+  sunLight.shadow.camera.top = 28;
+  sunLight.shadow.camera.bottom = -28;
+  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.normalBias = 0.024;
+  scene.add(sunLight);
+
+  const fill = new THREE.PointLight(0xd9eaff, 1.9, 44, 2.3);
+  fill.position.set(0, 9.5, -3);
+  scene.add(fill);
+
+  const rimLight = new THREE.DirectionalLight(0xc8dcff, 0.82);
+  rimLight.position.set(-24, 18, -32);
+  scene.add(rimLight);
+
+  const bounceLight = new THREE.DirectionalLight(0xbcc7d4, 0.32);
+  bounceLight.position.set(-8, -6, 14);
+  scene.add(bounceLight);
+
+  return { skyDome, sunLight, fill, rimLight, bounceLight };
+}
+
+function buildTerrain() {
+  const disabledFootShadows = new THREE.InstancedMesh(
+    new THREE.CircleGeometry(0.01, 8),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+    4,
+  );
+  disabledFootShadows.name = "disabledGroundFootPrint";
+  disabledFootShadows.visible = false;
+  return { ground: null, scuffRing: null, duelShadow: null, honorMark: null, footShadows: disabledFootShadows };
+
+  const groundGeometry = new THREE.PlaneGeometry(220, 220, 160, 160);
+  const positions = groundGeometry.attributes.position;
+
+  for (let index = 0; index < positions.count; index += 1) {
+    positions.setZ(index, 0);
+  }
+
+  groundGeometry.computeVertexNormals();
+
+  const ground = new THREE.Mesh(
+    groundGeometry,
+    new THREE.MeshStandardMaterial({
+      color: 0xd4cab1,
+      roughness: 1,
+      metalness: 0,
+      map: proceduralTextures.groundSand,
+      normalMap: proceduralTextures.groundSandNormal,
+      normalScale: new THREE.Vector2(1.6, 1.6),
+      roughnessMap: proceduralTextures.groundSandRough,
+    }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = GAME.sandSurfaceY - 0.03;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  const scuffRing = new THREE.Mesh(
+    new THREE.RingGeometry(5.2, 14.8, 96),
+    new THREE.MeshBasicMaterial({
+      color: 0x594535,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  scuffRing.rotation.x = -Math.PI / 2;
+  scuffRing.position.y = GAME.sandSurfaceY - 0.006;
+  scuffRing.renderOrder = -1;
+  arenaRoot.add(scuffRing);
+
+  const arenaDustRing = new THREE.Mesh(
+    new THREE.RingGeometry(18.6, 34.5, 128),
+    new THREE.MeshBasicMaterial({
+      color: 0x655747,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  arenaDustRing.rotation.x = -Math.PI / 2;
+  arenaDustRing.position.y = GAME.sandSurfaceY - 0.018;
+  arenaDustRing.renderOrder = -1;
+  scene.add(arenaDustRing);
+
+  // contact shading where the retaining wall meets the sand, grounding the
+  // arena floor against the architecture
+  const wallContact = new THREE.Mesh(
+    new THREE.RingGeometry(0.8, 1.0, 96),
+    new THREE.MeshBasicMaterial({
+      color: 0x33241a,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  wallContact.rotation.x = -Math.PI / 2;
+  wallContact.scale.set(18.9, 12.8, 1);
+  wallContact.position.y = GAME.sandSurfaceY - 0.005;
+  wallContact.renderOrder = -1;
+  arenaRoot.add(wallContact);
+
+  // drag marks worn into the sand from the gates toward the duel ground
+  for (const [index, track] of [
+    { x: -11.5, z: -3.2, yaw: 1.28, length: 10.5 },
+    { x: -10.8, z: -1.4, yaw: 1.42, length: 9 },
+    { x: 11.6, z: -2.6, yaw: -1.34, length: 10 },
+  ].entries()) {
+    const drag = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1 + index * 0.2, track.length),
+      new THREE.MeshBasicMaterial({
+        color: 0x6e4f30,
+        map: smokeTexture,
+        transparent: true,
+        opacity: 0.11,
+        depthWrite: false,
+      }),
+    );
+    drag.rotation.set(-Math.PI / 2, 0, track.yaw);
+    drag.position.set(track.x, GAME.sandSurfaceY - 0.006, track.z);
+    drag.renderOrder = -1;
+    arenaRoot.add(drag);
+  }
+
+  const duelShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(7.4, 56),
+    new THREE.MeshBasicMaterial({
+      color: 0x5a3b24,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false,
+    }),
+  );
+  duelShadow.rotation.x = -Math.PI / 2;
+  duelShadow.position.y = GAME.sandSurfaceY - 0.006;
+  duelShadow.renderOrder = -1;
+  arenaRoot.add(duelShadow);
+
+  const honorMark = new THREE.Mesh(
+    new THREE.RingGeometry(2.2, 4.8, 64),
+    new THREE.MeshBasicMaterial({
+      color: 0x8e6f50,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  honorMark.rotation.x = -Math.PI / 2;
+  honorMark.position.y = GAME.sandSurfaceY - 0.006;
+  honorMark.renderOrder = -1;
+  arenaRoot.add(honorMark);
+
+  // Ground wear is kept below the real contact plane while we diagnose foot
+  // contact. This prevents transparent decals from behaving like shallow sand.
+  const combatCore = new THREE.Mesh(
+    new THREE.PlaneGeometry(11.5, 4.2),
+    new THREE.MeshBasicMaterial({
+      color: 0x4d3320,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  combatCore.rotation.x = -Math.PI / 2;
+  combatCore.position.set(0, GAME.sandSurfaceY - 0.006, 0);
+  combatCore.renderOrder = -1;
+  arenaRoot.add(combatCore);
+
+  const staticWearBands = [];
+  for (const band of staticWearBands) {
+    for (let i = 0; i < band.n; i += 1) {
+      const wearMark = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({
+          color: band.color,
+          map: band.tex,
+          transparent: true,
+          opacity: band.opa * (0.7 + Math.random() * 0.6),
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        }),
+      );
+      const wx = (Math.random() * 2 - 1) * band.xr;
+      const wz = (Math.random() * 2 - 1) * band.zr;
+      wearMark.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI);
+      wearMark.position.set(wx, GAME.sandSurfaceY - 0.006, wz);
+      wearMark.scale.set(band.sx * (0.8 + Math.random() * 0.5), band.sz * (0.8 + Math.random() * 0.5), 1);
+      wearMark.renderOrder = -1;
+      arenaRoot.add(wearMark);
+    }
+  }
+
+  const footShadows = new THREE.InstancedMesh(
+    new THREE.CircleGeometry(0.5, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x1f1209,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    4,
+  );
+  footShadows.name = "groundFootPrint";
+  footShadows.renderOrder = 0;
+  arenaRoot.add(footShadows);
+
+  return { ground, scuffRing, duelShadow, honorMark, footShadows };
+}
+
+function buildSunBeams() {
+  const beams = [];
+  const placements = [
+    { x: 6, y: 17, z: -7, width: 3.4, height: 38, opacity: 0.14, tilt: -0.5 },
+    { x: 9, y: 17, z: -9, width: 4.6, height: 38, opacity: 0.17, tilt: -0.52 },
+    { x: 12, y: 16, z: -6, width: 3, height: 38, opacity: 0.13, tilt: -0.48 },
+    { x: 16, y: 18, z: -10, width: 4, height: 38, opacity: 0.12, tilt: -0.54 },
+  ];
+
+  for (const [index, placement] of placements.entries()) {
+    const beam = new THREE.Mesh(
+      new THREE.PlaneGeometry(placement.width, placement.height),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe9c0,
+        map: beamTexture,
+        transparent: true,
+        opacity: placement.opacity,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        fog: false,
+      }),
+    );
+    beam.position.set(placement.x, placement.y, placement.z);
+    beam.rotation.z = placement.tilt;
+    beam.rotation.y = 0.12 * (index - 1.5);
+    beam.renderOrder = 4;
+    beam.userData.baseOpacity = placement.opacity;
+    beam.userData.phase = index * 1.7;
+    beam.userData.offsetX = placement.x;
+    beam.userData.offsetY = placement.y;
+    scene.add(beam);
+    beams.push(beam);
+  }
+
+  return beams;
+}
+
+// Soft moving shade cast by the velarium onto the sand: sells the canopy
+// overhead and breaks up the large open floor.
+function buildCanopyShadows() {
+  const patches = [];
+  const placements = [
+    { x: -9, z: -4, scale: 7.5, phase: 0.4 },
+    { x: 2, z: -7.5, scale: 9, phase: 1.7 },
+    { x: 9.5, z: -2, scale: 6.5, phase: 3.1 },
+    { x: -2.5, z: 4.5, scale: 8, phase: 4.6 },
+    { x: 5.5, z: 5.8, scale: 7, phase: 2.4 },
+    { x: -7, z: 2.5, scale: 6, phase: 5.9 },
+  ];
+  for (const placement of placements) {
+    const patch = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x271c10,
+        map: smokeTexture,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+      }),
+    );
+    patch.rotation.x = -Math.PI / 2;
+    patch.scale.set(placement.scale * 1.35, placement.scale, 1);
+    patch.position.set(placement.x, 0.082, placement.z);
+    patch.userData = placement;
+    arenaRoot.add(patch);
+    patches.push(patch);
+  }
+  return patches;
+}
+
+// Flickering braziers flanking the main gate.
+function buildBraziers() {
+  const iron = new THREE.MeshStandardMaterial({ color: 0x2e2a26, roughness: 0.58, metalness: 0.72 });
+  const flameTexture = createRadialTexture({
+    innerColor: "rgba(255, 198, 112, 0.95)",
+    outerColor: "rgba(255, 104, 18, 0)",
+  });
+  const flames = [];
+
+  for (const side of [-1, 1]) {
+    const anchor = ellipsePoint(17.2, 11.9, -Math.PI * 0.5 + side * 0.2, 0);
+    const group = new THREE.Group();
+    group.position.copy(anchor);
+
+    const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.13, 1.5, 10), iron);
+    stand.position.y = 0.75;
+    stand.castShadow = true;
+    group.add(stand);
+
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.16, 0.34, 12), iron);
+    bowl.position.y = 1.62;
+    bowl.castShadow = true;
+    group.add(bowl);
+
+    const coals = new THREE.Mesh(
+      new THREE.SphereGeometry(0.3, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0x712f12, emissive: 0xff5a16, emissiveIntensity: 0.85, roughness: 1 }),
+    );
+    coals.scale.set(1, 0.4, 1);
+    coals.position.y = 1.8;
+    group.add(coals);
+
+    for (let crossIndex = 0; crossIndex < 2; crossIndex += 1) {
+      const flame = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.78, 1.25),
+        new THREE.MeshBasicMaterial({
+          color: 0xffb45a,
+          map: flameTexture,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          fog: false,
+        }),
+      );
+      flame.position.y = 2.32;
+      flame.rotation.y = (crossIndex * Math.PI) / 2;
+      flame.userData.phase = side * 2.3 + crossIndex;
+      group.add(flame);
+      flames.push(flame);
+    }
+
+    arenaRoot.add(group);
+  }
+
+  return { flames };
+}
+
+// A handful of birds circling high over the bowl.
+function buildBirds() {
+  const material = new THREE.MeshBasicMaterial({ color: 0x23211f, side: THREE.DoubleSide, fog: false });
+  const birds = [];
+  for (let index = 0; index < 6; index += 1) {
+    const bird = new THREE.Group();
+    const wings = [];
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.24), material);
+      wing.position.x = side * 0.42;
+      wing.rotation.x = -Math.PI / 2;
+      wing.userData.side = side;
+      bird.add(wing);
+      wings.push(wing);
+    }
+    bird.userData = {
+      radius: 16 + index * 4.2,
+      height: index < 3 ? 18 + index * 1.5 : 26 + (index % 3) * 5,
+      speed: (0.05 + (index % 4) * 0.014) * (index % 2 === 0 ? 1 : -1),
+      phase: index * 1.7,
+      flap: 5.5 + (index % 3) * 1.6,
+      wings,
+    };
+    scene.add(bird);
+    birds.push(bird);
+  }
+  return birds;
+}
+
+function buildArenaShell() {
+  const stoneMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0xb8b3a4,
+    roughness: 0.86,
+    metalness: 0.03,
+    clearcoat: 0.06,
+    map: proceduralTextures.seatStone,
+    normalMap: proceduralTextures.seatStoneNormal,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughnessMap: proceduralTextures.seatStoneRough,
+  });
+  const darkStoneMaterial = new THREE.MeshStandardMaterial({
+    color: 0x747a76,
+    roughness: 0.96,
+    metalness: 0.02,
+    map: proceduralTextures.bowlStone,
+    normalMap: proceduralTextures.bowlStoneNormal,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: proceduralTextures.bowlStoneRough,
+  });
+  const sandMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd5c8a8,
+    roughness: 1,
+    metalness: 0,
+    map: proceduralTextures.arenaSand,
+    normalMap: proceduralTextures.arenaSandNormal,
+    normalScale: new THREE.Vector2(1.7, 1.7),
+    roughnessMap: proceduralTextures.arenaSandRough,
+  });
+
+  const arenaFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(38, 26),
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      depthTest: true,
+      depthWrite: false,
+    }),
+  );
+  arenaFloor.name = "plainWhiteContactReferenceFloor";
+  arenaFloor.rotation.x = -Math.PI / 2;
+  arenaFloor.position.y = GAME.sandSurfaceY;
+  arenaFloor.renderOrder = -100;
+  arenaFloor.receiveShadow = false;
+  arenaRoot.add(arenaFloor);
+
+  // Macro sand variation stays disabled while the floor contact is being
+  // diagnosed. The procedural sand material carries the visual texture.
+  const macroPatchTints = [];
+  const arenaFloorRadiusX = 18.9;
+  const arenaFloorRadiusZ = 12.8;
+  for (let patchIndex = 0; patchIndex < macroPatchTints.length; patchIndex += 1) {
+    const patchSide = patchIndex % 2 === 0 ? 1 : -1;
+    const patchX = patchSide * (4.5 + Math.random() * 11);
+    const zSpan =
+      arenaFloorRadiusZ * Math.sqrt(Math.max(0, 1 - (patchX / arenaFloorRadiusX) ** 2)) * 0.85;
+    const patchZ = (Math.random() * 2 - 1) * zSpan;
+    const patchSize = 5 + Math.random() * 6;
+    const macroPatch = new THREE.Mesh(
+      new THREE.PlaneGeometry(patchSize, patchSize * (0.7 + Math.random() * 0.5)),
+      new THREE.MeshBasicMaterial({
+        color: macroPatchTints[patchIndex % macroPatchTints.length],
+        map: smokeTexture,
+        transparent: true,
+        opacity: 0.06 + Math.random() * 0.06,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+        side: THREE.DoubleSide,
+      }),
+    );
+    macroPatch.rotation.x = -Math.PI / 2;
+    macroPatch.rotation.z = Math.random() * Math.PI;
+    macroPatch.position.set(patchX, GAME.sandSurfaceY - 0.006, patchZ);
+    macroPatch.renderOrder = -1;
+    arenaRoot.add(macroPatch);
+  }
+
+  const retainingWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 1.8, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+    new THREE.MeshStandardMaterial({
+      color: 0xa9a094,
+      roughness: 0.92,
+      metalness: 0.02,
+      map: proceduralTextures.wallStone,
+      normalMap: proceduralTextures.wallStoneNormal,
+      normalScale: new THREE.Vector2(1.2, 1.2),
+      roughnessMap: proceduralTextures.wallStoneRough,
+    }),
+  );
+  retainingWall.scale.set(19.7, 1, 13.6);
+  retainingWall.position.y = 1.02;
+  retainingWall.castShadow = true;
+  retainingWall.receiveShadow = true;
+  arenaRoot.add(retainingWall);
+
+  const rearWallSpan = Math.PI * 0.68;
+  const rearWallStart = -Math.PI * 0.5 - rearWallSpan * 0.5;
+  const rearWallMaterial = new THREE.MeshStandardMaterial({
+    color: 0xbdb5a2,
+    roughness: 0.93,
+    metalness: 0.02,
+    map: proceduralTextures.wallStone,
+    normalMap: proceduralTextures.wallStoneNormal,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughnessMap: proceduralTextures.wallStoneRough,
+    side: THREE.DoubleSide,
+  });
+  const rearPodiumWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 4.5, 96, 1, true, rearWallStart, rearWallSpan),
+    rearWallMaterial,
+  );
+  rearPodiumWall.name = "rearPodiumWall";
+  rearPodiumWall.scale.set(20.35, 1, 14.05);
+  rearPodiumWall.position.y = 2.38;
+  rearPodiumWall.castShadow = true;
+  rearPodiumWall.receiveShadow = true;
+  arenaRoot.add(rearPodiumWall);
+
+  const rearWallCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 0.42, 96, 1, true, rearWallStart, rearWallSpan),
+    darkStoneMaterial,
+  );
+  rearWallCap.name = "rearPodiumWallCap";
+  rearWallCap.scale.set(20.62, 1, 14.28);
+  rearWallCap.position.y = 4.76;
+  rearWallCap.castShadow = true;
+  rearWallCap.receiveShadow = true;
+  arenaRoot.add(rearWallCap);
+
+  const rearWallBaseShadow = new THREE.Mesh(
+    new THREE.RingGeometry(0.94, 1.02, 96, 1, rearWallStart, rearWallSpan),
+    new THREE.MeshBasicMaterial({
+      color: 0x2d241b,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  rearWallBaseShadow.name = "rearPodiumWallBaseShadow";
+  rearWallBaseShadow.rotation.x = -Math.PI / 2;
+  rearWallBaseShadow.scale.set(20.0, 14.0, 1);
+  rearWallBaseShadow.position.y = 0.11;
+  arenaRoot.add(rearWallBaseShadow);
+
+  const jointMaterial = new THREE.MeshStandardMaterial({
+    color: 0x726a5f,
+    roughness: 1,
+    metalness: 0.01,
+  });
+  const brickJoints = new THREE.InstancedMesh(new THREE.BoxGeometry(0.72, 0.032, 0.045), jointMaterial, 800);
+  let jointIndex = 0;
+  const masonryBands = [
+    { radiusX: 19.82, radiusZ: 13.72, yStart: 0.45, yStep: 0.36, rows: 5, segments: 112 },
+    { radiusX: 20.26, radiusZ: 14.1, yStart: 1.95, yStep: 0.48, rows: 3, segments: 96 },
+  ];
+
+  for (const band of masonryBands) {
+    for (let row = 0; row < band.rows; row += 1) {
+      const y = band.yStart + row * band.yStep;
+      const offset = row % 2 === 0 ? 0 : 0.5;
+      for (let segment = 0; segment < band.segments; segment += 1) {
+        const angle = ((segment + offset) / band.segments) * Math.PI * 2;
+        if (isInFrontClearLane(angle)) {
+          continue;
+        }
+        const position = ellipsePoint(band.radiusX, band.radiusZ, angle, y);
+        const tangent = ellipseTangent(band.radiusX, band.radiusZ, angle);
+        const yaw = Math.atan2(tangent.x, tangent.z);
+        const scaleX = 0.82 + ((segment + row) % 3) * 0.16;
+        tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+        tempScale.set(scaleX, 1, 1);
+        tempMatrix.compose(position, tempQuaternion, tempScale);
+        brickJoints.setMatrixAt(jointIndex, tempMatrix);
+        jointIndex += 1;
+        if (jointIndex >= brickJoints.count) {
+          break;
+        }
+      }
+      if (jointIndex >= brickJoints.count) {
+        break;
+      }
+    }
+    if (jointIndex >= brickJoints.count) {
+      break;
+    }
+  }
+
+  // String-course: continuous proud band at wall top (y≈1.85), ~120 segments
+  const courseSegments = 120;
+  const courseRX = 19.9;
+  const courseRZ = 13.8;
+  const courseY = 1.85;
+  for (let seg = 0; seg < courseSegments; seg += 1) {
+    const angle = (seg / courseSegments) * Math.PI * 2;
+    if (isInFrontClearLane(angle)) {
+      continue;
+    }
+    const position = ellipsePoint(courseRX, courseRZ, angle, courseY);
+    const tangent = ellipseTangent(courseRX, courseRZ, angle);
+    const yaw = Math.atan2(tangent.x, tangent.z);
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempScale.set(1.12, 2.8, 2.2);
+    tempMatrix.compose(position, tempQuaternion, tempScale);
+    brickJoints.setMatrixAt(jointIndex, tempMatrix);
+    jointIndex += 1;
+    if (jointIndex >= brickJoints.count) {
+      break;
+    }
+  }
+
+  // Bronze shield frieze riding the cornice ring, one every ~2 wall
+  // segments, skipping the front lane (item 5). ~1 in 5 shields painted dark
+  // red or blue via setColorAt for a little heraldic variety.
+  {
+    const friezeMaterial = new THREE.MeshStandardMaterial({
+      color: 0xac7a3c,
+      roughness: 0.46,
+      metalness: 0.8,
+    });
+    const friezeRX = 19.95;
+    const friezeRZ = 13.85;
+    const friezeY = 2.0;
+    // keep painted shields bright enough to survive the warm grade — the
+    // original 0x6b1f18/0x1f3a6b read as black holes among the crowd
+    const darkAccents = [0xa8402a, 0x5d76a8];
+
+    const friezeCandidates = [];
+    for (let seg = 0; seg < courseSegments; seg += 2) {
+      const angle = (seg / courseSegments) * Math.PI * 2;
+      if (isInFrontClearLane(angle)) {
+        continue;
+      }
+      friezeCandidates.push(angle);
+    }
+
+    const friezeShields = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.32, 0.32, 0.06, 16),
+      friezeMaterial,
+      friezeCandidates.length,
+    );
+    const friezeBosses = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.09, 8, 8),
+      friezeMaterial,
+      friezeCandidates.length,
+    );
+    friezeShields.castShadow = true;
+    friezeBosses.castShadow = true;
+
+    for (let i = 0; i < friezeCandidates.length; i += 1) {
+      const angle = friezeCandidates[i];
+      const position = ellipsePoint(friezeRX, friezeRZ, angle, friezeY);
+      const tangent = ellipseTangent(friezeRX, friezeRZ, angle);
+      const yaw = Math.atan2(tangent.x, tangent.z);
+      const outward = position.clone().setY(0).normalize();
+
+      // mount flush against the cornice, facing the arena interior
+      tempQuaternion.setFromEuler(new THREE.Euler(Math.PI / 2, yaw, 0));
+      tempMatrix.compose(position, tempQuaternion, tempScale.set(1, 1, 1));
+      friezeShields.setMatrixAt(i, tempMatrix);
+
+      const bossPos = position.clone().addScaledVector(outward, -0.04);
+      tempMatrix.compose(bossPos, tempQuaternion, tempScale.set(1, 1, 1));
+      friezeBosses.setMatrixAt(i, tempMatrix);
+
+      if (i % 5 === 0) {
+        tempColor.setHex(darkAccents[(i / 5) % darkAccents.length]);
+      } else {
+        tempColor.setHex(0xac7a3c);
+        tempColor.offsetHSL((Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.12, (Math.random() - 0.5) * 0.12);
+      }
+      friezeShields.setColorAt(i, tempColor);
+      friezeBosses.setColorAt(i, tempColor);
+    }
+
+    friezeShields.instanceMatrix.needsUpdate = true;
+    friezeBosses.instanceMatrix.needsUpdate = true;
+    if (friezeShields.instanceColor) {
+      friezeShields.instanceColor.needsUpdate = true;
+    }
+    if (friezeBosses.instanceColor) {
+      friezeBosses.instanceColor.needsUpdate = true;
+    }
+    arenaRoot.add(friezeShields, friezeBosses);
+  }
+
+  // Dentil row: small blocks just below the string-course (~120 segments)
+  const dentilSegments = 120;
+  const dentilRX = 19.88;
+  const dentilRZ = 13.78;
+  const dentilY = 1.72;
+  for (let seg = 0; seg < dentilSegments; seg += 1) {
+    const angle = (seg / dentilSegments) * Math.PI * 2;
+    if (isInFrontClearLane(angle)) {
+      continue;
+    }
+    if (seg % 2 === 0) {
+      continue;
+    }
+    const position = ellipsePoint(dentilRX, dentilRZ, angle, dentilY);
+    const tangent = ellipseTangent(dentilRX, dentilRZ, angle);
+    const yaw = Math.atan2(tangent.x, tangent.z);
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempScale.set(0.62, 1.6, 1.8);
+    tempMatrix.compose(position, tempQuaternion, tempScale);
+    brickJoints.setMatrixAt(jointIndex, tempMatrix);
+    jointIndex += 1;
+    if (jointIndex >= brickJoints.count) {
+      break;
+    }
+  }
+
+  brickJoints.count = jointIndex;
+  brickJoints.instanceMatrix.needsUpdate = true;
+  brickJoints.receiveShadow = true;
+  arenaRoot.add(brickJoints);
+
+  // Retaining-wall pilasters + recessed plaques (item 3): evenly spaced
+  // vertical pilaster faces every ~9°, skipping the front lane and the three
+  // hero-gate angles, plus small recessed plaques between alternating pairs.
+  {
+    const pilasterMaterial = new THREE.MeshStandardMaterial({
+      color: 0x9d9283,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    const plaqueMaterial = new THREE.MeshStandardMaterial({
+      color: 0x7c7368,
+      roughness: 0.95,
+      metalness: 0.01,
+    });
+    const gateAngles = [-Math.PI * 0.2, -Math.PI * 0.8, -Math.PI * 0.5];
+    const gateAvoidWidth = 0.06 * Math.PI;
+    const pilasterSegments = 40; // 360 / 40 = 9° spacing
+    const wallRX = 19.7;
+    const wallRZ = 13.6;
+    const wallY = 1.02;
+    const pilasterRX = wallRX - 0.15;
+    const pilasterRZ = wallRZ - 0.13;
+    const plaqueRX = wallRX - 0.04;
+    const plaqueRZ = wallRZ - 0.03;
+
+    const pilasterCandidates = [];
+    for (let seg = 0; seg < pilasterSegments; seg += 1) {
+      const angle = (seg / pilasterSegments) * Math.PI * 2;
+      if (isInFrontClearLane(angle)) {
+        continue;
+      }
+      if (gateAngles.some((gateAngle) => isInAngularGap(angle, gateAngle, gateAvoidWidth))) {
+        continue;
+      }
+      pilasterCandidates.push(angle);
+    }
+
+    const pilasters = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.32, 1.74, 0.14),
+      pilasterMaterial,
+      pilasterCandidates.length,
+    );
+    const plaques = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.66, 0.5, 0.05),
+      plaqueMaterial,
+      Math.max(pilasterCandidates.length - 1, 0),
+    );
+    pilasters.castShadow = true;
+    pilasters.receiveShadow = true;
+    plaques.receiveShadow = true;
+
+    let plaqueIndex = 0;
+    for (let i = 0; i < pilasterCandidates.length; i += 1) {
+      const angle = pilasterCandidates[i];
+      const position = ellipsePoint(pilasterRX, pilasterRZ, angle, wallY);
+      const tangent = ellipseTangent(pilasterRX, pilasterRZ, angle);
+      const yaw = Math.atan2(tangent.x, tangent.z);
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+      tempMatrix.compose(position, tempQuaternion, tempScale.set(1, 1, 1));
+      pilasters.setMatrixAt(i, tempMatrix);
+      tempColor.setHex(0xffffff);
+      tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+      pilasters.setColorAt(i, tempColor);
+
+      // plaque centered between this pilaster and the next survivor, every
+      // other gap so they don't crowd the wall
+      if (i % 2 === 0 && i + 1 < pilasterCandidates.length) {
+        const nextAngle = pilasterCandidates[i + 1];
+        const midAngle = (angle + nextAngle) * 0.5;
+        const plaquePos = ellipsePoint(plaqueRX, plaqueRZ, midAngle, wallY);
+        const plaqueTangent = ellipseTangent(plaqueRX, plaqueRZ, midAngle);
+        const plaqueYaw = Math.atan2(plaqueTangent.x, plaqueTangent.z);
+        tempQuaternion.setFromEuler(new THREE.Euler(0, plaqueYaw, 0));
+        tempMatrix.compose(plaquePos, tempQuaternion, tempScale.set(1, 1, 1));
+        plaques.setMatrixAt(plaqueIndex, tempMatrix);
+        tempColor.setHex(0xffffff);
+        tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.06);
+        plaques.setColorAt(plaqueIndex, tempColor);
+        plaqueIndex += 1;
+      }
+    }
+    pilasters.count = pilasterCandidates.length;
+    plaques.count = plaqueIndex;
+    pilasters.instanceMatrix.needsUpdate = true;
+    plaques.instanceMatrix.needsUpdate = true;
+    if (pilasters.instanceColor) {
+      pilasters.instanceColor.needsUpdate = true;
+    }
+    if (plaques.instanceColor) {
+      plaques.instanceColor.needsUpdate = true;
+    }
+    arenaRoot.add(pilasters, plaques);
+  }
+
+  const bowlLayers = [
+    {
+      y: 4.2,
+      height: 6.2,
+      radiusX: 31.5,
+      radiusZ: 23.5,
+      material: new THREE.MeshPhysicalMaterial({
+        color: 0xb9b1a2,
+        roughness: 0.84,
+        metalness: 0.03,
+        clearcoat: 0.04,
+        map: proceduralTextures.bowlStone,
+        normalMap: proceduralTextures.bowlStoneNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: proceduralTextures.bowlStoneRough,
+      }),
+    },
+    {
+      y: 8.9,
+      height: 4.9,
+      radiusX: 29.9,
+      radiusZ: 22.1,
+      material: new THREE.MeshStandardMaterial({
+        color: 0x9c9789,
+        roughness: 0.9,
+        metalness: 0.02,
+        map: proceduralTextures.bowlStone,
+        normalMap: proceduralTextures.bowlStoneNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: proceduralTextures.bowlStoneRough,
+      }),
+    },
+    { y: 12.4, height: 3.2, radiusX: 28.1, radiusZ: 20.8, material: darkStoneMaterial },
+  ];
+
+  for (const layer of bowlLayers) {
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        1,
+        1,
+        layer.height,
+        128,
+        1,
+        true,
+        FRONT_GAP_START,
+        Math.PI * 2 - FRONT_GAP_ANGLE,
+      ),
+      layer.material,
+    );
+    mesh.scale.set(layer.radiusX, 1, layer.radiusZ);
+    mesh.position.y = layer.y;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    arenaRoot.add(mesh);
+  }
+
+  // Cornice courses at the tier seams so the bowl reads as stacked storeys with
+  // distinct tiers instead of one stamped slab — each casts a strong horizontal
+  // shadow line. Crowd terrace rows sit between these lines.
+  const tierCornices = [
+    { y: 7.35, radiusX: 31.9, radiusZ: 23.9, height: 0.55 },
+    { y: 11.45, radiusX: 30.3, radiusZ: 22.5, height: 0.5 },
+    { y: 14.1, radiusX: 28.5, radiusZ: 21.2, height: 0.62 },
+  ];
+  for (const cornice of tierCornices) {
+    const ring = new THREE.Mesh(
+      new THREE.CylinderGeometry(1, 1, cornice.height, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+      darkStoneMaterial,
+    );
+    ring.scale.set(cornice.radiusX, 1, cornice.radiusZ);
+    ring.position.y = cornice.y;
+    ring.castShadow = true;
+    ring.receiveShadow = true;
+    arenaRoot.add(ring);
+  }
+
+  // Weathering: scattered darker stained / missing blocks on the bowl faces so
+  // the tiers stop reading as one uniform stamp; front lane skipped.
+  {
+    const stainMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.98,
+      metalness: 0,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+    });
+    const stainRings = [
+      { radiusX: 31.4, radiusZ: 23.4, yLo: 2.0, yHi: 6.8, count: 34 },
+      { radiusX: 29.8, radiusZ: 22.0, yLo: 7.2, yHi: 10.9, count: 26 },
+    ];
+    const stainTotal = stainRings.reduce((sum, r) => sum + r.count, 0);
+    const stains = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.1, 1.4), stainMaterial, stainTotal);
+    let stainIndex = 0;
+    for (const ring of stainRings) {
+      for (let i = 0; i < ring.count; i += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        if (isInFrontClearLane(angle)) {
+          continue;
+        }
+        const y = ring.yLo + Math.random() * (ring.yHi - ring.yLo);
+        const position = ellipsePoint(ring.radiusX, ring.radiusZ, angle, y);
+        const yaw = inwardYaw(position);
+        tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+        tempScale.set(0.6 + Math.random() * 1.1, 0.6 + Math.random() * 1.3, 1);
+        tempMatrix.compose(position, tempQuaternion, tempScale);
+        stains.setMatrixAt(stainIndex, tempMatrix);
+        const dark = 0.28 + Math.random() * 0.34;
+        tempColor.setRGB(dark * 0.42, dark * 0.36, dark * 0.3);
+        stains.setColorAt(stainIndex, tempColor);
+        stainIndex += 1;
+      }
+    }
+    stains.count = stainIndex;
+    stains.instanceMatrix.needsUpdate = true;
+    if (stains.instanceColor) {
+      stains.instanceColor.needsUpdate = true;
+    }
+    arenaRoot.add(stains);
+  }
+
+  const seatRows = 14;
+  const seatSegments = 104;
+  const seatGeometry = new THREE.BoxGeometry(1.45, 0.34, 0.94);
+  const seats = new THREE.InstancedMesh(seatGeometry, stoneMaterial, seatRows * seatSegments);
+  seats.castShadow = true;
+  seats.receiveShadow = true;
+
+  let seatIndex = 0;
+  for (let row = 0; row < seatRows; row += 1) {
+    const radiusX = 20.5 + row * 0.78;
+    const radiusZ = 13.9 + row * 0.68;
+    const height = 0.78 + row * 0.63;
+
+    for (let segment = 0; segment < seatSegments; segment += 1) {
+      const angle = (segment / seatSegments) * Math.PI * 2;
+      if (segment % 13 === 0 || segment % 13 === 1 || isInFrontClearLane(angle)) {
+        continue;
+      }
+      const position = ellipsePoint(radiusX, radiusZ, angle, height);
+      const tangent = ellipseTangent(radiusX, radiusZ, angle);
+      const yaw = Math.atan2(tangent.x, tangent.z);
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+      tempScale.set(1, 1, 1);
+      tempMatrix.compose(position, tempQuaternion, tempScale);
+      seats.setMatrixAt(seatIndex, tempMatrix);
+      // per-block tonal wear so the tiers stop reading as one flat slab
+      tempColor.setHex(0xffffff);
+      tempColor.offsetHSL(0, 0, ((row % 3) - 1) * 0.022 + (((segment * 13 + row * 7) % 5) - 2) * 0.014);
+      seats.setColorAt(seatIndex, tempColor);
+      seatIndex += 1;
+    }
+  }
+  seats.count = seatIndex;
+  seats.instanceMatrix.needsUpdate = true;
+  if (seats.instanceColor) {
+    seats.instanceColor.needsUpdate = true;
+  }
+  arenaRoot.add(seats);
+
+  return { arenaFloor, retainingWall, rearPodiumWall, rearWallCap, seats, brickJoints };
+
+}
+
+function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth }) {
+  const postMaterial = new THREE.MeshStandardMaterial({
+    color: 0xb8b0a1,
+    roughness: 0.92,
+    metalness: 0.02,
+    map: proceduralTextures.propStone,
+    normalMap: proceduralTextures.propStoneNormal,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+  });
+  const statueMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd4d0c4,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  // warmed from 0x1d130c/0.62 so the filled niches read as occupied shadow,
+  // not an inky void, now that every surviving opening gets a filler
+  const shadowMaterial = new THREE.MeshBasicMaterial({
+    color: 0x241811,
+    transparent: true,
+    opacity: 0.66,
+    side: THREE.DoubleSide,
+  });
+  const bronzeMaterial = new THREE.MeshStandardMaterial({
+    color: 0xac7a3c,
+    roughness: 0.48,
+    metalness: 0.78,
+  });
+  const ceramicMaterial = new THREE.MeshStandardMaterial({
+    color: 0xcfc6b6,
+    roughness: 0.82,
+    metalness: 0.03,
+  });
+
+  const posts = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.42, postHeight, depth),
+    postMaterial,
+    count * 2,
+  );
+  // semicircular arches spanning each opening instead of flat lintels
+  const arches = new THREE.InstancedMesh(
+    new THREE.TorusGeometry(archWidth * 0.36, 0.17, 8, 14, Math.PI),
+    postMaterial,
+    count,
+  );
+  const shadows = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(archWidth * 0.78, postHeight * 0.74),
+    shadowMaterial,
+    count,
+  );
+  // every surviving opening now gets a filler, cycling statue / bronze
+  // shield / urn by index % 3 — allocation bumped from ceil(count/6) to
+  // ceil(count/3) to cover the wider statue share
+  const statueBodies = new THREE.InstancedMesh(
+    new THREE.CapsuleGeometry(0.22, 0.95, 4, 8),
+    statueMaterial,
+    Math.ceil(count / 3) + 2,
+  );
+  const statueHeads = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.15, 8, 8),
+    statueMaterial,
+    Math.ceil(count / 3) + 2,
+  );
+  // bronze wall shields fill the second third of openings
+  const wallShields = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.34, 0.34, 0.05, 16),
+    bronzeMaterial,
+    Math.ceil(count / 3) + 2,
+  );
+  // pale ceramic urns fill the final third of openings
+  const urns = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.12, 0.18, 0.5, 10),
+    ceramicMaterial,
+    Math.ceil(count / 3) + 2,
+  );
+  // carved relief: keystones + sills per opening, capitals + bases per post
+  // (≤4 new instanced families, reusing postMaterial with subtle per-instance
+  // HSL variance so the arcade reads as one carved facade)
+  const keystones = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(archWidth * 0.34, 0.32, depth * 0.9),
+    postMaterial,
+    count,
+  );
+  const sills = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(archWidth * 0.86, 0.1, depth * 1.15),
+    postMaterial,
+    count,
+  );
+  const capitals = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.56, 0.14, depth * 1.15),
+    postMaterial,
+    count * 2,
+  );
+  const bases = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.56, 0.14, depth * 1.15),
+    postMaterial,
+    count * 2,
+  );
+  posts.castShadow = true;
+  posts.receiveShadow = true;
+  arches.castShadow = true;
+  arches.receiveShadow = true;
+  statueBodies.castShadow = true;
+  statueHeads.castShadow = true;
+  wallShields.castShadow = true;
+  urns.castShadow = true;
+  keystones.castShadow = true;
+  sills.castShadow = true;
+  sills.receiveShadow = true;
+  capitals.castShadow = true;
+  bases.castShadow = true;
+
+  let postIndex = 0;
+  let archIndex = 0;
+  let statueIndex = 0;
+  let shieldIndex = 0;
+  let urnIndex = 0;
+  let keystoneIndex = 0;
+  let sillIndex = 0;
+  let capitalIndex = 0;
+  let baseIndex = 0;
+  for (let index = 0; index < count; index += 1) {
+    const angle = (index / count) * Math.PI * 2;
+    if (isInFrontClearLane(angle)) {
+      continue;
+    }
+    const center = ellipsePoint(radiusX, radiusZ, angle, y);
+    const tangent = ellipseTangent(radiusX, radiusZ, angle);
+    const yaw = inwardYaw(center);
+    const lateral = tangent.clone().multiplyScalar(archWidth * 0.34);
+    const outward = center.clone().setY(0).normalize();
+
+    for (const sign of [-1, 1]) {
+      const postPos = center.clone().addScaledVector(lateral, sign);
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+      tempScale.set(1, 1, 1);
+      tempMatrix.compose(postPos, tempQuaternion, tempScale);
+      posts.setMatrixAt(postIndex, tempMatrix);
+
+      // capital atop the post, base at its foot — simple carved relief so
+      // piers read as columns instead of plain slabs
+      const capitalPos = postPos.clone();
+      capitalPos.y += postHeight * 0.5 + 0.06;
+      tempMatrix.compose(capitalPos, tempQuaternion, tempScale.set(1, 1, 1));
+      capitals.setMatrixAt(capitalIndex, tempMatrix);
+      tempColor.setHex(0xffffff);
+      tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+      capitals.setColorAt(capitalIndex, tempColor);
+      capitalIndex += 1;
+
+      const basePos = postPos.clone();
+      basePos.y -= postHeight * 0.5 + 0.06;
+      tempMatrix.compose(basePos, tempQuaternion, tempScale.set(1, 1, 1));
+      bases.setMatrixAt(baseIndex, tempMatrix);
+      tempColor.setHex(0xffffff);
+      tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+      bases.setColorAt(baseIndex, tempColor);
+      baseIndex += 1;
+
+      postIndex += 1;
+    }
+
+    const archPos = center.clone();
+    archPos.y += postHeight * 0.32;
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempMatrix.compose(archPos, tempQuaternion, tempScale.set(1, 1, depth * 0.5));
+    arches.setMatrixAt(archIndex, tempMatrix);
+
+    const shadowPos = center.clone().addScaledVector(outward, -0.55);
+    shadowPos.y -= 0.18;
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempMatrix.compose(shadowPos, tempQuaternion, tempScale.set(1, 1, 1));
+    shadows.setMatrixAt(archIndex, tempMatrix);
+
+    // keystone at the crown of the arch, pulled slightly proud of the wall
+    const keystonePos = center.clone().addScaledVector(outward, -0.1);
+    keystonePos.y += postHeight * 0.32 + archWidth * 0.36 + 0.1;
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempMatrix.compose(keystonePos, tempQuaternion, tempScale.set(1, 1, 1));
+    keystones.setMatrixAt(keystoneIndex, tempMatrix);
+    tempColor.setHex(0xffffff);
+    tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+    keystones.setColorAt(keystoneIndex, tempColor);
+    keystoneIndex += 1;
+
+    // thin sill ledge under the opening
+    const sillPos = center.clone().addScaledVector(outward, -0.06);
+    sillPos.y -= postHeight * 0.5 - 0.03;
+    tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+    tempMatrix.compose(sillPos, tempQuaternion, tempScale.set(1, 1, 1));
+    sills.setMatrixAt(sillIndex, tempMatrix);
+    tempColor.setHex(0xffffff);
+    tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+    sills.setColorAt(sillIndex, tempColor);
+    sillIndex += 1;
+    archIndex += 1;
+
+    const fillerKind = index % 3;
+    if (fillerKind === 0 && statueIndex < statueBodies.count) {
+      const statuePos = center.clone().addScaledVector(outward, -0.32);
+      statuePos.y -= postHeight * 0.5 - 0.78;
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw + ((index % 4) - 1.5) * 0.1, 0));
+      tempMatrix.compose(statuePos, tempQuaternion, tempScale.set(1, 1, 1));
+      statueBodies.setMatrixAt(statueIndex, tempMatrix);
+      const headPos = statuePos.clone();
+      headPos.y += 0.78;
+      tempMatrix.compose(headPos, tempQuaternion, tempScale.set(1, 1, 1));
+      statueHeads.setMatrixAt(statueIndex, tempMatrix);
+      statueIndex += 1;
+    } else if (fillerKind === 1 && shieldIndex < wallShields.count) {
+      const shieldPos = center.clone().addScaledVector(outward, -0.24);
+      shieldPos.y -= postHeight * 0.14;
+      // rotate the disc to hang flat against the wall, facing the interior
+      tempQuaternion.setFromEuler(new THREE.Euler(Math.PI / 2, yaw, 0));
+      tempMatrix.compose(shieldPos, tempQuaternion, tempScale.set(1, 1, 1));
+      wallShields.setMatrixAt(shieldIndex, tempMatrix);
+      tempColor.setHex(0xac7a3c);
+      tempColor.offsetHSL((Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.12, (Math.random() - 0.5) * 0.12);
+      wallShields.setColorAt(shieldIndex, tempColor);
+      shieldIndex += 1;
+    } else if (fillerKind === 2 && urnIndex < urns.count) {
+      const urnPos = center.clone().addScaledVector(outward, -0.3);
+      urnPos.y -= postHeight * 0.5 - 0.32;
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw + ((index % 3) - 1) * 0.15, 0));
+      tempMatrix.compose(urnPos, tempQuaternion, tempScale.set(1, 1, 1));
+      urns.setMatrixAt(urnIndex, tempMatrix);
+      tempColor.setHex(0xffffff);
+      tempColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.06);
+      urns.setColorAt(urnIndex, tempColor);
+      urnIndex += 1;
+    }
+  }
+
+  posts.count = postIndex;
+  arches.count = archIndex;
+  shadows.count = archIndex;
+  statueBodies.count = statueIndex;
+  statueHeads.count = statueIndex;
+  wallShields.count = shieldIndex;
+  urns.count = urnIndex;
+  keystones.count = keystoneIndex;
+  sills.count = sillIndex;
+  capitals.count = capitalIndex;
+  bases.count = baseIndex;
+  posts.instanceMatrix.needsUpdate = true;
+  arches.instanceMatrix.needsUpdate = true;
+  shadows.instanceMatrix.needsUpdate = true;
+  statueBodies.instanceMatrix.needsUpdate = true;
+  statueHeads.instanceMatrix.needsUpdate = true;
+  wallShields.instanceMatrix.needsUpdate = true;
+  urns.instanceMatrix.needsUpdate = true;
+  keystones.instanceMatrix.needsUpdate = true;
+  sills.instanceMatrix.needsUpdate = true;
+  capitals.instanceMatrix.needsUpdate = true;
+  bases.instanceMatrix.needsUpdate = true;
+  if (wallShields.instanceColor) {
+    wallShields.instanceColor.needsUpdate = true;
+  }
+  if (urns.instanceColor) {
+    urns.instanceColor.needsUpdate = true;
+  }
+  if (keystones.instanceColor) {
+    keystones.instanceColor.needsUpdate = true;
+  }
+  if (sills.instanceColor) {
+    sills.instanceColor.needsUpdate = true;
+  }
+  if (capitals.instanceColor) {
+    capitals.instanceColor.needsUpdate = true;
+  }
+  if (bases.instanceColor) {
+    bases.instanceColor.needsUpdate = true;
+  }
+  arenaRoot.add(
+    posts,
+    arches,
+    shadows,
+    statueBodies,
+    statueHeads,
+    wallShields,
+    urns,
+    keystones,
+    sills,
+    capitals,
+    bases,
+  );
+
+  // continuous entablature: cornice above and stylobate below the arcade so
+  // the openings read as one carved facade instead of floating blocks
+  for (const band of [
+    { y: y + postHeight * 0.5 + 0.32, height: 0.62, grow: 0.34 },
+    { y: y - postHeight * 0.5 - 0.18, height: 0.48, grow: 0.22 },
+  ]) {
+    const ring = new THREE.Mesh(
+      new THREE.CylinderGeometry(1, 1, band.height, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+      postMaterial,
+    );
+    ring.scale.set(radiusX + band.grow, 1, radiusZ + band.grow);
+    ring.position.y = band.y;
+    ring.castShadow = true;
+    ring.receiveShadow = true;
+    arenaRoot.add(ring);
+  }
+}
+
+function buildImperialBox() {
+  const group = new THREE.Group();
+  group.position.set(0, 0.55, -19.4);
+  arenaRoot.add(group);
+
+  const stoneMaterial = new THREE.MeshStandardMaterial({
+    color: 0xbdb4a6,
+    roughness: 0.92,
+    metalness: 0.03,
+    map: proceduralTextures.propStone,
+    normalMap: proceduralTextures.propStoneNormal,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+  });
+  const redMaterial = new THREE.MeshStandardMaterial({
+    color: 0x8f2a1f,
+    roughness: 0.8,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    emissive: new THREE.Color(0x2a0806),
+    emissiveIntensity: 0.5,
+  });
+  const goldMaterial = new THREE.MeshStandardMaterial({
+    color: 0xa98242,
+    roughness: 0.42,
+    metalness: 0.72,
+    emissive: new THREE.Color(0x6a4a14),
+    emissiveIntensity: 0.18,
+  });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.6, 4.8), stoneMaterial);
+  base.position.y = 2.3;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+
+  const balcony = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.2, 3.2), stoneMaterial);
+  balcony.position.set(0, 5.2, 0.3);
+  balcony.castShadow = true;
+  balcony.receiveShadow = true;
+  group.add(balcony);
+
+  const recess = new THREE.Mesh(
+    new THREE.BoxGeometry(6.2, 2.8, 1.6),
+    new THREE.MeshBasicMaterial({ color: 0x24160f }),
+  );
+  recess.position.set(0, 5.35, -0.95);
+  group.add(recess);
+
+  const gate = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.6, 3),
+    new THREE.MeshBasicMaterial({
+      color: 0x2a1c14,
+      side: THREE.DoubleSide,
+    }),
+  );
+  gate.position.set(0, 1.8, 2.42);
+  group.add(gate);
+
+  for (let step = 0; step < 7; step += 1) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(7 - step * 0.55, 0.28, 1),
+      stoneMaterial,
+    );
+    mesh.position.set(0, 0.18 + step * 0.18, 3.5 + step * 0.62);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+
+  for (const x of [-3.5, -2.15, 2.15, 3.5]) {
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 3.1, 18), stoneMaterial);
+    column.position.set(x, 5.2, 1.55);
+    column.castShadow = true;
+    group.add(column);
+  }
+
+  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.35, 4.2), redMaterial);
+  canopyRoof.position.set(0, 7.45, 0.1);
+  canopyRoof.castShadow = true;
+  group.add(canopyRoof);
+
+  const canopyFront = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 1.4, 28, 16), redMaterial);
+  canopyFront.position.set(0, 6.8, 1.78);
+  canopyFront.userData.base = Float32Array.from(canopyFront.geometry.attributes.position.array);
+  canopyFront.userData.phase = 0.7;
+  canopyFront.userData.amplitude = 0.16;
+  group.add(canopyFront);
+
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(8, 1.15, 30, 8), redMaterial);
+  banner.position.set(0, 5.25, 1.96);
+  banner.userData.base = Float32Array.from(banner.geometry.attributes.position.array);
+  banner.userData.phase = 0.28;
+  group.add(banner);
+
+  for (const side of [-1, 1]) {
+    const sideDrape = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.45, 5.6, 10, 20),
+      redMaterial,
+    );
+    sideDrape.position.set(side * 4.35, 4.95, 1.65);
+    sideDrape.rotation.y = side * Math.PI * 0.12;
+    sideDrape.userData.base = Float32Array.from(sideDrape.geometry.attributes.position.array);
+    sideDrape.userData.phase = 0.9 + side * 0.45;
+    sideDrape.userData.amplitude = 0.1;
+    group.add(sideDrape);
+  }
+
+  for (const side of [-1, 1]) {
+    const standardPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 5.6, 10), goldMaterial);
+    standardPole.position.set(side * 4.65, 5.15, 1.8);
+    standardPole.castShadow = true;
+    group.add(standardPole);
+
+    const standardTop = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 18), goldMaterial);
+    standardTop.position.set(side * 4.65, 7.88, 1.8);
+    group.add(standardTop);
+  }
+
+  for (let index = 0; index < 7; index += 1) {
+    const spectator = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.12, 0.52, 4, 8),
+      new THREE.MeshStandardMaterial({
+        color: index % 2 === 0 ? 0xdcc6a1 : 0x9f3a2b,
+        roughness: 0.92,
+      }),
+    );
+    spectator.position.set(-2.5 + index * 0.82, 4.45, 1.65);
+    spectator.castShadow = true;
+    group.add(spectator);
+  }
+
+  for (let index = 0; index < 6; index += 1) {
+    const spectator = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.1, 0.42, 4, 8),
+      new THREE.MeshStandardMaterial({
+        color: index % 2 === 0 ? 0xc9b185 : 0x7f2c22,
+        roughness: 0.94,
+      }),
+    );
+    spectator.position.set(-2.05 + index * 0.82, 5.22, 1.02);
+    spectator.castShadow = true;
+    group.add(spectator);
+  }
+
+  const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.12, 24), goldMaterial);
+  emblem.rotation.x = Math.PI / 2;
+  emblem.position.set(0, 4.88, 2.53);
+  group.add(emblem);
+
+  return { canopyFront, banner, group };
+}
+
+function buildVelarium() {
+  const poleMaterial = new THREE.MeshStandardMaterial({
+    color: 0x7a5b3b,
+    roughness: 1,
+    metalness: 0.02,
+  });
+
+  const sailGeometry = new THREE.PlaneGeometry(4.2, 6.2, 18, 12);
+  const ropeMaterial = new THREE.MeshStandardMaterial({ color: 0x8a7253, roughness: 1, metalness: 0 });
+  const ropeTarget = new THREE.Vector3();
+  // all rigging ropes share one instanced unit cylinder, stretched per rope
+  const ropes = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.022, 0.022, 1, 5), ropeMaterial, 22);
+  const ropeHelper = new THREE.Object3D();
+  let ropeIndex = 0;
+  const sails = [];
+
+  for (let index = 0; index < 22; index += 1) {
+    const angle = (index / 22) * Math.PI * 2;
+    if (index % 6 === 2 || isInFrontClearLane(angle)) {
+      continue;
+    }
+    const anchor = ellipsePoint(30.2, 22.5, angle, 16.5);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 4.6, 8), poleMaterial);
+    pole.position.copy(anchor);
+    pole.castShadow = true;
+    arenaRoot.add(pole);
+
+    // rigging rope running from the pole top down toward the bowl center
+    ropeTarget.set(anchor.x * 0.48, 13.2, anchor.z * 0.48);
+    const ropeStart = anchor.clone().setY(18.6);
+    const ropeLength = ropeStart.distanceTo(ropeTarget);
+    ropeHelper.position.copy(ropeStart).add(ropeTarget).multiplyScalar(0.5);
+    ropeHelper.scale.set(1, ropeLength, 1);
+    ropeHelper.lookAt(ropeTarget);
+    ropeHelper.rotateX(Math.PI / 2);
+    ropeHelper.updateMatrix();
+    ropes.setMatrixAt(ropeIndex, ropeHelper.matrix);
+    ropeIndex += 1;
+
+    const sail = new THREE.Mesh(
+      sailGeometry.clone(),
+      new THREE.MeshStandardMaterial({
+        // cream canvas with a faint lift on the shaded side so backlit sails
+        // read as sunlit cloth rather than grey slabs
+        color: index % 2 === 0 ? 0xe7dcc0 : 0xdccfab,
+        emissive: 0x4a4438,
+        roughness: 0.92,
+        metalness: 0.01,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.97,
+      }),
+    );
+    sail.position.copy(anchor).addScaledVector(anchor.clone().setY(0).normalize(), -1.4 - (index % 3) * 0.2);
+    sail.position.y += 1.05 - (index % 2) * 0.18;
+    sail.rotation.y = inwardYaw(anchor);
+    sail.rotation.x = Math.PI * (0.34 + (index % 4) * 0.018);
+    sail.userData.base = Float32Array.from(sail.geometry.attributes.position.array);
+    sail.userData.phase = index * 0.37;
+    sail.userData.amplitude = 0.16 + (index % 3) * 0.04;
+    sail.userData.speed = 0.9 + (index % 4) * 0.12;
+    sails.push(sail);
+    arenaRoot.add(sail);
+  }
+
+  ropes.count = ropeIndex;
+  ropes.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(ropes);
+
+  return sails;
+}
+
+function buildBanners() {
+  const bannerMaterial = new THREE.MeshStandardMaterial({
+    color: 0xa52d1f,
+    roughness: 0.8,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const bannerBarMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3a2a1a,
+    roughness: 0.85,
+    metalness: 0.06,
+  });
+
+  const banners = [];
+  for (let index = 0; index < 18; index += 1) {
+    const angle = (index / 18) * Math.PI * 2;
+    if (isInFrontClearLane(angle)) {
+      continue;
+    }
+    const banner = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 4.8, 12, 18),
+      bannerMaterial.clone(),
+    );
+    banner.material.color.setHex(index % 3 === 0 ? 0xa52d1f : index % 3 === 1 ? 0xba4a2a : 0x8d2419);
+    const anchor = ellipsePoint(25.9, 19.1, angle, 12.4);
+    banner.position.copy(anchor);
+    banner.rotation.y = inwardYaw(anchor);
+    banner.userData.base = Float32Array.from(banner.geometry.attributes.position.array);
+    banner.userData.phase = index * 0.52;
+    banner.userData.amplitude = 0.12 + (index % 4) * 0.03;
+    banner.userData.twist = 0.05 + (index % 3) * 0.03;
+    const upperBar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.72, 6), bannerBarMaterial);
+    upperBar.position.set(0, 2.45, 0.02);
+    upperBar.rotation.z = Math.PI / 2;
+    banner.add(upperBar);
+    banners.push(banner);
+    arenaRoot.add(banner);
+  }
+
+  // Lower-tier banners behind the fighters at retaining wall height
+  for (let index = 0; index < 8; index += 1) {
+    const angle = (index / 8) * Math.PI * 2;
+    if (isInFrontClearLane(angle)) {
+      continue;
+    }
+    const lowerBanner = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.6, 2.8, 8, 12),
+      bannerMaterial.clone(),
+    );
+    lowerBanner.material.color.setHex(index % 3 === 0 ? 0xa52d1f : index % 3 === 1 ? 0xba4a2a : 0x8d2419);
+    const lowerAnchor = ellipsePoint(20.15, 13.95, angle, 2.2);
+    lowerBanner.position.copy(lowerAnchor);
+    lowerBanner.rotation.y = inwardYaw(lowerAnchor);
+    lowerBanner.userData.base = Float32Array.from(lowerBanner.geometry.attributes.position.array);
+    lowerBanner.userData.phase = index * 0.67 + 1.3;
+    lowerBanner.userData.amplitude = 0.09 + (index % 4) * 0.025;
+    lowerBanner.userData.twist = 0.04 + (index % 3) * 0.03;
+    const lowerBar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.82, 6), bannerBarMaterial);
+    lowerBar.position.set(0, 1.45, 0.02);
+    lowerBar.rotation.z = Math.PI / 2;
+    lowerBanner.add(lowerBar);
+    banners.push(lowerBanner);
+    arenaRoot.add(lowerBanner);
+  }
+
+  return banners;
+}
+
+function buildPennants() {
+  // Static section pennants: fixed "caught by the wind" pose baked directly
+  // into the shared flag geometry — no cloth sim, no per-frame updates.
+  const poleMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3a2a1a,
+    roughness: 0.85,
+    metalness: 0.04,
+  });
+  const flagMaterial = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const flagColors = [0xb5261c, 0xc9a227, 0x1f7a72]; // red / gold / teal
+
+  const poleGeometry = new THREE.CylinderGeometry(0.025, 0.03, 2.2, 6);
+  const flagGeometry = new THREE.PlaneGeometry(0.4, 0.7, 4, 1);
+  const flagPos = flagGeometry.attributes.position;
+  for (let i = 0; i < flagPos.count; i += 1) {
+    const x = flagPos.getX(i);
+    // fixed billow along the fly of the flag (baked once, shared by all instances)
+    flagPos.setZ(i, Math.sin((x / 0.2) * Math.PI * 0.5) * 0.09);
+  }
+  flagGeometry.computeVertexNormals();
+
+  // reuse the seat-tier math from buildArenaShell so pennants land on-tier at
+  // the existing aisle gaps (seat segment % 13 === 0 or 1), off the front lane
+  const seatSegments = 104;
+  const aisleStride = 13;
+  const backRows = [6, 7, 8, 9, 10, 11, 12, 13];
+  const placements = [];
+  for (const row of backRows) {
+    const radiusX = 20.5 + row * 0.78 + 0.3;
+    const radiusZ = 13.9 + row * 0.68 + 0.3;
+    const baseY = 0.78 + row * 0.63;
+    for (let aisle = 0; aisle < seatSegments / aisleStride; aisle += 1) {
+      const segment = aisle * aisleStride + 0.5;
+      const angle = (segment / seatSegments) * Math.PI * 2;
+      if (isInFrontClearLane(angle)) {
+        continue;
+      }
+      placements.push({ angle, radiusX, radiusZ, baseY, colorIndex: (row + aisle) % flagColors.length });
+    }
+  }
+
+  const poles = new THREE.InstancedMesh(poleGeometry, poleMaterial, placements.length);
+  const flags = new THREE.InstancedMesh(flagGeometry, flagMaterial, placements.length);
+  poles.castShadow = true;
+  flags.castShadow = false;
+
+  for (let i = 0; i < placements.length; i += 1) {
+    const placement = placements[i];
+    const anchor = ellipsePoint(placement.radiusX, placement.radiusZ, placement.angle, placement.baseY);
+    const yaw = inwardYaw(anchor);
+
+    tempEuler.set(0, 0, 0);
+    tempQuaternion.setFromEuler(tempEuler);
+    tempCrowdPosition.copy(anchor);
+    tempCrowdPosition.y += 1.1;
+    tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale.set(1, 1, 1));
+    poles.setMatrixAt(i, tempMatrix);
+
+    tempEuler.set(0, yaw, 0.32);
+    tempQuaternion.setFromEuler(tempEuler);
+    tempCrowdPosition.copy(anchor);
+    tempCrowdPosition.y += 2.05;
+    tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale.set(1, 1, 1));
+    flags.setMatrixAt(i, tempMatrix);
+    tempColor.setHex(flagColors[placement.colorIndex]);
+    flags.setColorAt(i, tempColor);
+  }
+
+  poles.instanceMatrix.needsUpdate = true;
+  flags.instanceMatrix.needsUpdate = true;
+  if (flags.instanceColor) {
+    flags.instanceColor.needsUpdate = true;
+  }
+  arenaRoot.add(poles, flags);
+  return { poles, flags };
+}
+
+function setCrowdDetailInstance(mesh, index, person, position, yaw, lift, side = 0) {
+  tempCrowdPosition.copy(position);
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const forwardX = Math.sin(yaw);
+  const forwardZ = Math.cos(yaw);
+  const hj = person.heightJitter ?? 1;
+  const lean = person.lean ?? 0;
+  const seated = Boolean(person.seated);
+  const positiveLift = Math.max(lift, 0);
+  const liftScale = seated ? 0.46 : 0.72;
+
+  if (side === 0 || side === 2) {
+    tempCrowdPosition.y += (seated ? 0.34 : 0.42) * person.scale.y * hj + lift * liftScale + (side === 2 ? 0.04 : 0);
+    tempScale.setScalar((0.78 + person.intensity * 0.2) * (seated ? 0.94 : 1) * (side === 2 ? 1.04 : 1));
+    tempEuler.set(side === 2 ? -0.14 : seated ? -0.08 : 0, yaw, lean);
+    tempQuaternion.setFromEuler(tempEuler);
+  } else if (side === 4) {
+    tempCrowdPosition.y += (seated ? 0.34 : 0.42) * person.scale.y * hj + lift * liftScale + 0.155;
+    tempScale.setScalar((0.78 + person.intensity * 0.2) * (seated ? 0.94 : 1));
+    tempEuler.set(0, yaw, lean);
+    tempQuaternion.setFromEuler(tempEuler);
+  } else if (side === 5) {
+    tempCrowdOffset.set(forwardX * 0.08, -0.18 * hj + positiveLift * 0.08, forwardZ * 0.08);
+    tempCrowdPosition.add(tempCrowdOffset);
+    tempEuler.set(-0.18, yaw, lean);
+    tempQuaternion.setFromEuler(tempEuler);
+    tempScale.set(0.92 * (person.widthJitter ?? 1), 0.72, 1.04);
+  } else if (side === 6) {
+    tempCrowdPosition.y -= 0.13 - Math.abs(lift) * 0.08;
+    tempEuler.set(0, yaw, lean);
+    tempQuaternion.setFromEuler(tempEuler);
+    tempScale.set(1.05 * (person.widthJitter ?? 1), person.heightJitter ?? 1, 0.9);
+  } else {
+    const raised = positiveLift * person.armLift;
+    tempCrowdOffset.set(
+      rightX * side * (seated ? 0.17 : 0.16) + forwardX * (seated ? 0.08 : 0.02),
+      (seated ? 0.08 : 0.2) * hj + raised * (seated ? 0.5 : 0.42),
+      rightZ * side * (seated ? 0.17 : 0.16) + forwardZ * (seated ? 0.08 : 0.02),
+    );
+    tempCrowdPosition.add(tempCrowdOffset);
+    tempEuler.set(seated ? -0.08 + raised * 0.42 : 0.18 + raised * 0.3, yaw, lean + side * (0.62 + raised * 0.7));
+    tempQuaternion.setFromEuler(tempEuler);
+    tempScale.set(0.82, seated ? 0.72 + raised * 0.46 : 0.8 + raised * 0.36, 0.82);
+  }
+
+  tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale);
+  mesh.setMatrixAt(index, tempMatrix);
+}
+
+function buildCrowd() {
+  const nearRows = sceneQuality.crowdNearRows;
+  const farRows = sceneQuality.crowdFarRows;
+  const nearPerRow = sceneQuality.crowdPerRowNear;
+  const farPerRow = sceneQuality.crowdPerRowFar;
+
+  const nearCrowd = new THREE.InstancedMesh(
+    new THREE.CapsuleGeometry(0.14, 0.52, 4, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xd1c2a8,
+      roughness: 0.96,
+      metalness: 0.02,
+    }),
+    nearRows * nearPerRow,
+  );
+  nearCrowd.castShadow = true;
+
+  const nearHeads = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.13, 8, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xc89468,
+      roughness: 0.94,
+      metalness: 0.01,
+    }),
+    nearRows * nearPerRow,
+  );
+  nearHeads.castShadow = true;
+
+  const nearArms = new THREE.InstancedMesh(
+    new THREE.CapsuleGeometry(0.035, 0.36, 3, 6),
+    new THREE.MeshStandardMaterial({
+      color: 0xb99368,
+      roughness: 0.96,
+      metalness: 0.01,
+    }),
+    nearRows * nearPerRow * 2,
+  );
+  nearArms.castShadow = true;
+
+  const nearHair = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.142, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.92,
+      metalness: 0.01,
+    }),
+    nearRows * nearPerRow,
+  );
+
+  // straw/leather sun hats on ~35% of near spectators — one slot per near
+  // person, non-hat slots hidden once at build time (item 7)
+  const nearHats = new THREE.InstancedMesh(
+    new THREE.ConeGeometry(0.13, 0.12, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.02,
+    }),
+    nearRows * nearPerRow,
+  );
+
+  // contact shadows and A-line robes ground each spectator on their tier
+  const nearShade = new THREE.InstancedMesh(
+    new THREE.CircleGeometry(0.27, 10),
+    new THREE.MeshBasicMaterial({ color: 0x16100b, transparent: true, opacity: 0.34, depthWrite: false }),
+    nearRows * nearPerRow,
+  );
+  const nearRobes = new THREE.InstancedMesh(
+    new THREE.ConeGeometry(0.21, 0.56, 8, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.01 }),
+    nearRows * nearPerRow,
+  );
+  const nearLaps = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.34, 0.12, 0.42),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.01 }),
+    nearRows * nearPerRow,
+  );
+  nearLaps.castShadow = true;
+
+  const farCrowd = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(0.52, 0.88),
+    new THREE.MeshBasicMaterial({
+      color: 0xd2c6ad,
+      transparent: true,
+      opacity: 0.92,
+      alphaTest: 0.14,
+      map: sceneAssets.textures.crowdCard ?? null,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+    farRows * farPerRow,
+  );
+
+  function hideInstance(mesh, index) {
+    tempQuaternion.setFromEuler(new THREE.Euler(0, 0, 0));
+    tempMatrix.compose(new THREE.Vector3(0, -40, 0), tempQuaternion, new THREE.Vector3(0, 0, 0));
+    mesh.setMatrixAt(index, tempMatrix);
+  }
+
+  // straw/leather hat tones for the near-crowd hat family (item 7)
+  const hatColorPalette = [0xb79a58, 0x8f7350, 0x6f5a42, 0xc0b08e, 0x5f5649, 0x94784c];
+
+  function populateLayer({ rows, perRow, radiusXStart, radiusZStart, baseYStart, radiusXStep, radiusZStep, baseYStep, densityNear, densityFar, mesh, isCard }) {
+    const data = [];
+    let index = 0;
+    const seatSegmentsForCrowd = 104;
+
+    for (let row = 0; row < rows; row += 1) {
+      const radiusX = radiusXStart + row * radiusXStep;
+      const radiusZ = radiusZStart + row * radiusZStep;
+      const baseY = baseYStart + row * baseYStep;
+      const density = THREE.MathUtils.lerp(densityNear, densityFar, rows <= 1 ? 1 : row / (rows - 1));
+      const rowT = rows <= 1 ? 1 : row / (rows - 1);
+
+      for (let segment = 0; segment < perRow; segment += 1) {
+        const seatSlot = isCard ? segment : (segment / perRow) * seatSegmentsForCrowd + (row % 2) * 0.36;
+        const angle = isCard
+          ? (segment / perRow) * Math.PI * 2
+          : ((seatSlot % seatSegmentsForCrowd) / seatSegmentsForCrowd) * Math.PI * 2;
+        const aisleSlot = seatSlot % 13;
+        const inSeatAisle = !isCard && aisleSlot < 1.65;
+        if (isInFrontClearLane(angle) || inSeatAisle || Math.random() > density) {
+          hideInstance(mesh, index);
+          data.push({
+            hidden: true,
+            angle: 0,
+            radiusX,
+            radiusZ,
+            baseY,
+            yaw: 0,
+            scale: new THREE.Vector3(),
+            phase: 0,
+            intensity: 0,
+            section: 0,
+            billboard: isCard,
+            hasHat: false,
+            hatHex: 0x000000,
+          });
+          index += 1;
+          continue;
+        }
+
+        const slotAngularWidth = (Math.PI * 2) / perRow;
+        const angleJitter = (Math.random() - 0.5) * (isCard ? 0.28 : 0.12) * slotAngularWidth;
+        const placedAngle = angle + angleJitter;
+        const seated = !isCard && Math.random() > 0.12 + rowT * 0.04;
+        const placedRadiusX = radiusX + (Math.random() - 0.5) * (isCard ? 0.34 : 0.07) + (seated ? -0.08 : 0.02);
+        const placedRadiusZ = radiusZ + (Math.random() - 0.5) * (isCard ? 0.28 : 0.05) + (seated ? -0.05 : 0.02);
+        const placedBaseY = baseY + (seated ? -0.08 : 0.08) + Math.random() * (isCard ? 0.08 : 0.04);
+        const position = ellipsePoint(placedRadiusX, placedRadiusZ, placedAngle, placedBaseY);
+        const tangent = ellipseTangent(radiusX, radiusZ, placedAngle);
+        const yaw = Math.atan2(tangent.x, tangent.z);
+        const slotHj = 0.88 + Math.random() * 0.26;
+        const widthJitter = 0.9 + Math.random() * 0.22;
+        const slotLean = (Math.random() - 0.5) * (seated ? 0.08 : 0.14);
+        const scale = isCard
+          ? new THREE.Vector3(1.28 + Math.random() * 0.26, 0.82 + Math.random() * 0.34, 1)
+          : new THREE.Vector3(widthJitter * (seated ? 1.22 : 1.08), (seated ? 0.54 : 0.94 + Math.random() * 0.34) * slotHj, seated ? 1.05 : 0.82);
+        const section = Math.floor(segment / 24);
+
+        tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, slotLean));
+        tempMatrix.compose(position, tempQuaternion, scale);
+        mesh.setMatrixAt(index, tempMatrix);
+
+        const palette =
+          section % 4 === 0
+            ? [0xe0d8c7, 0x933329, 0x1f6571, 0x4d6c47]
+            : section % 4 === 1
+              ? [0xa74738, 0x28527d, 0xd3c8b2, 0x2f6a57]
+              : section % 4 === 2
+                ? [0xd8d0bb, 0x5e3357, 0x23736a, 0x9a3c34]
+                : [0x7a6b58, 0x274f46, 0xe0d8c7, 0x7f2e38];
+        tempColor.setHex(palette[(row + segment) % palette.length]);
+        tempColor.offsetHSL(0, 0, (((row * 7 + segment * 3) % 5) - 2) * 0.025);
+        tempColor.lerp(new THREE.Color(0x777b74), isCard ? 0.05 : 0.14);
+        tempColor.multiplyScalar(THREE.MathUtils.lerp(1.0, 0.7, rowT));
+        mesh.setColorAt(index, tempColor);
+
+        data.push({
+          hidden: false,
+          angle: placedAngle,
+          radiusX: placedRadiusX,
+          radiusZ: placedRadiusZ,
+          baseY: placedBaseY,
+          yaw,
+          scale,
+          phase: Math.random() * Math.PI * 2,
+          intensity: (0.35 + Math.random() * 0.6) * (seated ? 0.45 : 1),
+          section,
+          billboard: isCard,
+          seated,
+          row,
+          widthJitter,
+          waveBias: 0.75 + Math.random() * 0.65,
+          armLift: 0.82 + Math.random() * 0.44,
+          skinHex: [0xc99566, 0xd7ab7c, 0x9b6f4a, 0xe0bd8d, 0x7c5436, 0xb37e52][(row + segment * 2) % 6],
+          tunicHex: (() => {
+            const tc = new THREE.Color(palette[(row * 2 + segment) % palette.length]);
+            tc.lerp(new THREE.Color(0x777b74), 0.14);
+            tc.multiplyScalar(THREE.MathUtils.lerp(1.0, 0.7, rowT));
+            return tc.getHex();
+          })(),
+          heightJitter: slotHj,
+          lean: slotLean,
+          hasHat: !isCard && Math.random() < 0.35,
+          hatHex: hatColorPalette[(row * 5 + segment * 3) % hatColorPalette.length],
+        });
+        index += 1;
+      }
+    }
+
+    mesh.count = index;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) {
+      mesh.instanceColor.needsUpdate = true;
+    }
+    return data;
+  }
+
+  const nearData = populateLayer({
+    rows: nearRows,
+    perRow: nearPerRow,
+    // tracks the seat tiers (seat row r: radius 20.5 + 0.78r, top 0.95 + 0.63r)
+    // so spectators stand on the stone instead of hovering in front of it
+    radiusXStart: 20.65,
+    radiusZStart: 13.95,
+    baseYStart: 1.38,
+    radiusXStep: 0.78,
+    radiusZStep: 0.68,
+    baseYStep: 0.63,
+    densityNear: 1,
+    densityFar: 0.92,
+    mesh: nearCrowd,
+    isCard: false,
+  });
+
+  const farData = populateLayer({
+    rows: farRows,
+    perRow: farPerRow,
+    radiusXStart: 25.8,
+    radiusZStart: 17.9,
+    baseYStart: 5.46,
+    radiusXStep: 0.74,
+    radiusZStep: 0.58,
+    baseYStep: 0.66,
+    densityNear: 0.9,
+    densityFar: 0.82,
+    mesh: farCrowd,
+    isCard: true,
+  });
+
+  const hairColors = [0x241a12, 0x3a2718, 0x16110e, 0x553922, 0x6e6258, 0x2e2017, 0x857463, 0x44291a];
+  for (let index = 0; index < nearData.length; index += 1) {
+    const person = nearData[index];
+    if (person.hidden) {
+      hideInstance(nearHeads, index);
+      hideInstance(nearHair, index);
+      hideInstance(nearShade, index);
+      hideInstance(nearRobes, index);
+      hideInstance(nearLaps, index);
+      hideInstance(nearArms, index * 2);
+      hideInstance(nearArms, index * 2 + 1);
+      hideInstance(nearHats, index);
+      continue;
+    }
+    const position = ellipsePoint(person.radiusX, person.radiusZ, person.angle, person.baseY);
+    setCrowdDetailInstance(nearHeads, index, person, position, person.yaw, 0, 0);
+    setCrowdDetailInstance(nearHair, index, person, position, person.yaw, 0, 2);
+    setCrowdDetailInstance(nearArms, index * 2, person, position, person.yaw, 0, -1);
+    setCrowdDetailInstance(nearArms, index * 2 + 1, person, position, person.yaw, 0, 1);
+    if (person.hasHat) {
+      setCrowdDetailInstance(nearHats, index, person, position, person.yaw, 0, 4);
+      tempColor.setHex(person.hatHex);
+      nearHats.setColorAt(index, tempColor);
+    } else {
+      hideInstance(nearHats, index);
+    }
+
+    tempCrowdPosition.copy(position);
+    tempCrowdPosition.y += -0.4 * person.scale.y + 0.045;
+    tempQuaternion.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale.set(1, 1, 1));
+    nearShade.setMatrixAt(index, tempMatrix);
+
+    if (person.seated) {
+      hideInstance(nearRobes, index);
+      setCrowdDetailInstance(nearLaps, index, person, position, person.yaw, 0, 5);
+    } else {
+      hideInstance(nearLaps, index);
+      setCrowdDetailInstance(nearRobes, index, person, position, person.yaw, 0, 6);
+    }
+
+    tempColor.setHex(person.skinHex);
+    nearHeads.setColorAt(index, tempColor);
+    tempColor.setHex(hairColors[(index * 7 + person.section * 3) % hairColors.length]);
+    nearHair.setColorAt(index, tempColor);
+    tempColor.setHex(person.tunicHex);
+    nearArms.setColorAt(index * 2, tempColor);
+    nearArms.setColorAt(index * 2 + 1, tempColor);
+    nearRobes.setColorAt(index, tempColor);
+    nearLaps.setColorAt(index, tempColor);
+  }
+  nearHeads.count = nearData.length;
+  nearHair.count = nearData.length;
+  nearHats.count = nearData.length;
+  nearShade.count = nearData.length;
+  nearRobes.count = nearData.length;
+  nearLaps.count = nearData.length;
+  nearShade.instanceMatrix.needsUpdate = true;
+  nearRobes.instanceMatrix.needsUpdate = true;
+  nearLaps.instanceMatrix.needsUpdate = true;
+  if (nearRobes.instanceColor) {
+    nearRobes.instanceColor.needsUpdate = true;
+  }
+  if (nearLaps.instanceColor) {
+    nearLaps.instanceColor.needsUpdate = true;
+  }
+  nearArms.count = nearData.length * 2;
+  nearHeads.instanceMatrix.needsUpdate = true;
+  nearHair.instanceMatrix.needsUpdate = true;
+  nearHats.instanceMatrix.needsUpdate = true;
+  nearArms.instanceMatrix.needsUpdate = true;
+  if (nearHeads.instanceColor) {
+    nearHeads.instanceColor.needsUpdate = true;
+  }
+  if (nearHair.instanceColor) {
+    nearHair.instanceColor.needsUpdate = true;
+  }
+  if (nearHats.instanceColor) {
+    nearHats.instanceColor.needsUpdate = true;
+  }
+  if (nearArms.instanceColor) {
+    nearArms.instanceColor.needsUpdate = true;
+  }
+
+  arenaRoot.add(nearCrowd, nearHeads, nearHair, nearHats, nearShade, nearRobes, nearLaps, nearArms, farCrowd);
+
+  return { nearCrowd, nearHeads, nearHair, nearHats, nearShade, nearRobes, nearLaps, nearArms, nearData, farCrowd, farData };
+}
+
+function buildGateDepthDressings() {
+  // All three hero gates read as flat black voids: each archVoid box
+  // (createArenaGateAsset in scripts/generate_assets.mjs) sits proud of the
+  // door leaves, so its opaque front face is what the camera actually sees.
+  // Dress every void with a static iron portcullis + a warm depth glow so it
+  // reads as an occupied passage instead of a hole. Both pieces are pushed
+  // forward of the gate's own geometry so they are never occluded by the
+  // void's opaque face. Placements mirror buildHeroGates; anchors sit 0.6/0.7
+  // inside the gate ring, matching the tuned center-gate anchor 17.6/12.1.
+  const gatePlacements = [
+    { angle: -Math.PI * 0.2, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
+    { angle: -Math.PI * 0.8, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
+    { angle: -Math.PI * 0.5, radiusX: 18.2, radiusZ: 12.8, y: 2.36, scale: 1.08 },
+  ];
+
+  // warm depth glow behind the bars, reusing the existing warm radial preset
+  // (see smokeTexture / createRadialTexture ~597/836) — subtle, static, no flicker
+  const glowMaterial = new THREE.MeshBasicMaterial({
+    map: smokeTexture,
+    color: 0xffb066,
+    transparent: true,
+    opacity: 0.35,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    side: THREE.DoubleSide,
+  });
+  const barMaterial = new THREE.MeshStandardMaterial({
+    color: 0x2e2a26,
+    roughness: 0.55,
+    metalness: 0.62,
+  });
+
+  const dressings = [];
+  for (const placement of gatePlacements) {
+    // archVoid is BoxGeometry(2.6, 3.3, 1.08) in createArenaGateAsset — this
+    // is the opening the bars/glow need to fill once scaled to the placement.
+    const openingWidth = 2.6 * placement.scale;
+    const openingHeight = 3.3 * placement.scale;
+    const centerY = placement.y - 0.45 * placement.scale; // archVoid local y-offset * scale
+
+    const anchor = ellipsePoint(placement.radiusX - 0.6, placement.radiusZ - 0.7, placement.angle, centerY);
+    const yaw = inwardYaw(anchor);
+
+    const group = new THREE.Group();
+    group.position.copy(anchor);
+    group.rotation.y = yaw;
+    arenaRoot.add(group);
+
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(openingWidth * 1.15, openingHeight * 1.15),
+      glowMaterial,
+    );
+    glow.position.set(0, 0, 0.15);
+    group.add(glow);
+
+    // static iron portcullis: 8 vertical + 4 horizontal bars sized to the
+    // measured gate opening above, pulled forward of the gate face
+    const vertCount = 8;
+    const horizCount = 4;
+    const barHeight = openingHeight * 0.94;
+    const barWidth = openingWidth * 0.94;
+    const bars = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.05, barHeight, 0.05),
+      barMaterial,
+      vertCount + horizCount,
+    );
+    bars.castShadow = false;
+    bars.receiveShadow = false;
+
+    let barIndex = 0;
+    for (let i = 0; i < vertCount; i += 1) {
+      const t = i / (vertCount - 1);
+      const x = -barWidth * 0.5 + barWidth * t;
+      tempEuler.set(0, 0, 0);
+      tempQuaternion.setFromEuler(tempEuler);
+      tempCrowdPosition.set(x, 0, 0.4);
+      tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale.set(1, 1, 1));
+      bars.setMatrixAt(barIndex, tempMatrix);
+      barIndex += 1;
+    }
+    for (let i = 0; i < horizCount; i += 1) {
+      const t = i / (horizCount - 1);
+      const y = -barHeight * 0.5 + barHeight * t;
+      tempEuler.set(0, 0, Math.PI / 2);
+      tempQuaternion.setFromEuler(tempEuler);
+      tempCrowdPosition.set(0, y, 0.4);
+      tempScale.set(1, barWidth / barHeight, 1);
+      tempMatrix.compose(tempCrowdPosition, tempQuaternion, tempScale);
+      bars.setMatrixAt(barIndex, tempMatrix);
+      barIndex += 1;
+    }
+    bars.instanceMatrix.needsUpdate = true;
+    group.add(bars);
+
+    dressings.push({ group, bars, glow });
+  }
+
+  return dressings;
+}
+
+function buildDiscardedProps() {
+  // Battle debris lies flat in the sand: dropped shields, splintered planks,
+  // and half-buried stones — nothing stands upright to catch the eye.
+  const props = [
+    { x: -12.5, z: 7.8, r: 0.36 },
+    { x: 13.4, z: 6.2, r: -0.55 },
+    { x: -15.1, z: -0.8, r: -0.22 },
+    { x: 15.6, z: -2.1, r: 0.41 },
+    { x: -13.8, z: -5.8, r: 0.48 },
+    { x: 14.5, z: -6.4, r: -0.38 },
+  ];
+
+  // Gate cluster: 3 leaning spears, 2 stacked shields, 1 dropped helmet
+  // placed near the rear-center hero gate, off the duel axis
+  const gateCenter = ellipsePoint(17.2, 11.9, -Math.PI * 0.5, 0);
+  const gateSpears = [
+    { x: gateCenter.x - 1.8, z: gateCenter.z - 0.4, r: 0.28, lean: 0.22 },
+    { x: gateCenter.x + 0.6, z: gateCenter.z - 0.6, r: -0.41, lean: 0.18 },
+    { x: gateCenter.x + 2.1, z: gateCenter.z + 0.3, r: 0.15, lean: 0.25 },
+  ];
+  const gateShields = [
+    { x: gateCenter.x - 0.5, z: gateCenter.z + 0.5, r: 0.12 },
+    { x: gateCenter.x - 0.5, z: gateCenter.z + 0.5, r: 0.08 },
+  ];
+  const gateHelmet = { x: gateCenter.x + 1.2, z: gateCenter.z + 0.2, r: 0.7 };
+
+  // shields: 6 debris + 2 gate stacked = 8 total instances
+  const shieldCount = props.length + gateShields.length;
+  const shields = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.74, 0.78, 0.07, 24),
+    new THREE.MeshStandardMaterial({ color: 0x6f675f, roughness: 0.64, metalness: 0.48 }),
+    shieldCount,
+  );
+  shields.castShadow = true;
+  shields.receiveShadow = true;
+
+  // planks: 6 debris + 3 gate spear shafts = 9 total instances
+  const plankCount = props.length + gateSpears.length;
+  const planks = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.14, 0.05, 2.1),
+    new THREE.MeshStandardMaterial({ color: 0x4f3722, roughness: 0.95, metalness: 0.01 }),
+    plankCount,
+  );
+  planks.receiveShadow = true;
+
+  // rocks: 6 debris + 1 gate helmet = 7 total instances
+  const rockCount = props.length + 1;
+  const rocks = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.26, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0x6b6157, roughness: 1, metalness: 0 }),
+    rockCount,
+  );
+  rocks.receiveShadow = true;
+
+  // chains: 8 instances
+  const chains = new THREE.InstancedMesh(
+    new THREE.TorusGeometry(0.22, 0.03, 8, 20),
+    new THREE.MeshStandardMaterial({ color: 0x6f675f, roughness: 0.64, metalness: 0.48 }),
+    8,
+  );
+
+  const _q = new THREE.Quaternion();
+  const _s = new THREE.Vector3();
+  const _m = new THREE.Matrix4();
+
+  for (let i = 0; i < props.length; i += 1) {
+    const item = props[i];
+    _q.setFromEuler(new THREE.Euler(0.05, item.r, 0.04));
+    _s.set(1, 1, 1);
+    _m.compose(new THREE.Vector3(item.x, 0.06, item.z), _q, _s);
+    shields.setMatrixAt(i, _m);
+
+    _q.setFromEuler(new THREE.Euler(0, item.r * 1.4, 0));
+    _s.set(1, 1, 1);
+    _m.compose(new THREE.Vector3(item.x * 0.92, 0.04, item.z + 1.15), _q, _s);
+    planks.setMatrixAt(i, _m);
+
+    _q.setFromEuler(new THREE.Euler(0, item.r * 2.2, 0));
+    _s.set(1.1, 0.32, 0.85);
+    _m.compose(new THREE.Vector3(item.x * 0.96 + 0.3, 0.03, item.z - 0.9), _q, _s);
+    rocks.setMatrixAt(i, _m);
+  }
+
+  // gate stacked shields
+  for (let i = 0; i < gateShields.length; i += 1) {
+    const gs = gateShields[i];
+    _q.setFromEuler(new THREE.Euler(0.05, gs.r, 0.04));
+    _s.set(1, 1, 1);
+    _m.compose(new THREE.Vector3(gs.x, 0.06 + i * 0.08, gs.z), _q, _s);
+    shields.setMatrixAt(props.length + i, _m);
+    const bronzeColor = new THREE.Color(0x8d7244);
+    shields.setColorAt(props.length + i, bronzeColor);
+  }
+
+  // gate spears as thin scaled planks (shaft) + metal tip via rock family
+  for (let i = 0; i < gateSpears.length; i += 1) {
+    const gs = gateSpears[i];
+    _q.setFromEuler(new THREE.Euler(gs.lean, gs.r, 0));
+    _s.set(0.18, 1, 0.18);
+    _m.compose(new THREE.Vector3(gs.x, 0.9, gs.z), _q, _s);
+    planks.setMatrixAt(props.length + i, _m);
+    const leatherColor = new THREE.Color(0x7a4820);
+    planks.setColorAt(props.length + i, leatherColor);
+  }
+
+  // gate helmet: rock instance with bronze tint
+  _q.setFromEuler(new THREE.Euler(0, gateHelmet.r, 0));
+  _s.set(0.88, 0.62, 0.88);
+  _m.compose(new THREE.Vector3(gateHelmet.x, 0.16, gateHelmet.z), _q, _s);
+  rocks.setMatrixAt(props.length, _m);
+  rocks.setColorAt(props.length, new THREE.Color(0x8d7244));
+
+  // chains — use seeded positions to match original deterministic layout
+  const chainRng = [0.41, 0.72, 0.18, 0.56, 0.83, 0.29, 0.64, 0.07];
+  for (let i = 0; i < 8; i += 1) {
+    _q.setFromEuler(new THREE.Euler(Math.PI / 2, chainRng[i] * Math.PI, 0));
+    _s.set(1, 1, 1);
+    _m.compose(
+      new THREE.Vector3((i % 2 === 0 ? -1 : 1) * (11.5 + chainRng[i] * 5.4), 0.08, -8 + i * 2.2),
+      _q,
+      _s,
+    );
+    chains.setMatrixAt(i, _m);
+  }
+
+  shields.instanceMatrix.needsUpdate = true;
+  if (shields.instanceColor) shields.instanceColor.needsUpdate = true;
+  planks.instanceMatrix.needsUpdate = true;
+  if (planks.instanceColor) planks.instanceColor.needsUpdate = true;
+  rocks.instanceMatrix.needsUpdate = true;
+  if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
+  chains.instanceMatrix.needsUpdate = true;
+
+  arenaRoot.add(shields);
+  arenaRoot.add(planks);
+  arenaRoot.add(rocks);
+  arenaRoot.add(chains);
+}
+
+function buildGuards() {
+  // Gate sentries: tunic, head, bronze helmet, and a spear — small composed
+  // figures instead of bare red capsules.
+  const tunic = new THREE.MeshStandardMaterial({ color: 0x6e2a20, roughness: 0.92, metalness: 0.02 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xbb8154, roughness: 0.85, metalness: 0 });
+  const helm = new THREE.MeshStandardMaterial({ color: 0x8d7244, roughness: 0.42, metalness: 0.72 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x53371f, roughness: 0.92, metalness: 0.01 });
+  const iron = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.38, metalness: 0.82 });
+
+  const positions = [
+    [-10.8, -8.6, 0.7],
+    [-8.9, -10.2, 0.3],
+    [10.7, -8.7, -0.7],
+    [8.8, -10.2, -0.3],
+  ];
+
+  for (const [x, z, yaw] of positions) {
+    const guard = new THREE.Group();
+
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.23, 0.95, 4, 10), tunic);
+    body.position.y = 1.0;
+    body.scale.set(1.12, 1, 0.82);
+    guard.add(body);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), skin);
+    head.position.y = 1.78;
+    guard.add(head);
+
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.175, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), helm);
+    helmet.position.y = 1.83;
+    guard.add(helmet);
+
+    const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.9, 8), wood);
+    spear.position.set(0.34, 1.5, 0.04);
+    guard.add(spear);
+
+    const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.24, 8), iron);
+    spearTip.position.set(0.34, 3.05, 0.04);
+    guard.add(spearTip);
+
+    guard.position.set(x, 0.06, z);
+    guard.rotation.y = yaw;
+    guard.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    arenaRoot.add(guard);
+  }
+}
+
+function buildDust() {
+  const count = Math.max(80, Math.round(sceneQuality.dustCount * 0.45));
+  const positions = new Float32Array(count * 3);
+  const dustData = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 2.5 + Math.random() * 15;
+    const y = 0.16 + Math.random() * 1.38;
+    positions[index * 3] = Math.cos(angle) * radius;
+    positions[index * 3 + 1] = y;
+    positions[index * 3 + 2] = Math.sin(angle) * radius * 0.65;
+    dustData.push({
+      angle,
+      radius,
+      baseY: y,
+      speed: 0.12 + Math.random() * 0.22,
+      wobble: Math.random() * Math.PI * 2,
+    });
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+
+  const material = new THREE.PointsMaterial({
+    color: 0xc79255,
+    map: softDiscTexture,
+    size: 0.16,
+    transparent: true,
+    opacity: 0.18,
+    depthWrite: false,
+    alphaTest: 0.04,
+  });
+
+  const dust = new THREE.Points(geometry, material);
+  arenaRoot.add(dust);
+
+  return { dust, dustData };
+}
+
+function buildImpactEffects() {
+  const sparkCount = 130;
+  const sparkPositions = new Float32Array(sparkCount * 3);
+  sparkPositions.fill(-50);
+  const sparkGeometry = new THREE.BufferGeometry();
+  sparkGeometry.setAttribute("position", new THREE.BufferAttribute(sparkPositions, 3));
+  const sparkData = Array.from({ length: sparkCount }, () => ({ life: 0, maxLife: 1, vx: 0, vy: 0, vz: 0 }));
+
+  const sparks = new THREE.Points(
+    sparkGeometry,
+    new THREE.PointsMaterial({
+      color: 0xffd27a,
+      map: softDiscTexture,
+      size: 0.26,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  sparks.frustumCulled = false;
+  arenaRoot.add(sparks);
+
+  const bloodCount = 220;
+  const bloodPositions = new Float32Array(bloodCount * 3);
+  bloodPositions.fill(-50);
+  const bloodGeometry = new THREE.BufferGeometry();
+  bloodGeometry.setAttribute("position", new THREE.BufferAttribute(bloodPositions, 3));
+  const bloodData = Array.from({ length: bloodCount }, () => ({ life: 0, maxLife: 1, vx: 0, vy: 0, vz: 0 }));
+
+  const blood = new THREE.Points(
+    bloodGeometry,
+    new THREE.PointsMaterial({
+      color: 0x760d09,
+      map: softDiscTexture,
+      size: 0.21,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    }),
+  );
+  blood.frustumCulled = false;
+  arenaRoot.add(blood);
+
+  const gritCount = 120;
+  const gritPositions = new Float32Array(gritCount * 3);
+  gritPositions.fill(-50);
+  const gritGeometry = new THREE.BufferGeometry();
+  gritGeometry.setAttribute("position", new THREE.BufferAttribute(gritPositions, 3));
+  const gritData = Array.from({ length: gritCount }, () => ({ life: 0, maxLife: 1, vx: 0, vy: 0, vz: 0 }));
+
+  const grit = new THREE.Points(
+    gritGeometry,
+    new THREE.PointsMaterial({
+      color: 0x8a6a42,
+      map: softDiscTexture,
+      size: 0.11,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    }),
+  );
+  grit.frustumCulled = false;
+  arenaRoot.add(grit);
+
+  const dustRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.8, 1.26, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0xd5a46a,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+    }),
+  );
+  dustRing.rotation.x = -Math.PI / 2;
+  dustRing.position.y = GAME.sandSurfaceY + 0.02;
+  dustRing.visible = false;
+  arenaRoot.add(dustRing);
+
+  const flash = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.8, 2.8),
+    new THREE.MeshBasicMaterial({
+      color: 0xffd79f,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  flash.position.y = 1.6;
+  arenaRoot.add(flash);
+
+  const bodySplash = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.7, 1.85),
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: bloodSpatterTexture,
+      transparent: true,
+      opacity: 0,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  bodySplash.position.y = 1.55;
+  bodySplash.renderOrder = 999;
+  arenaRoot.add(bodySplash);
+
+  return { sparks, sparkData, sparkCount, blood, bloodData, bloodCount, grit, gritData, gritCount, dustRing, flash, bodySplash };
+}
+
+function spawnBurstParticles(
+  data,
+  positions,
+  position,
+  {
+    count,
+    speedBase,
+    speedSpread,
+    direction,
+    lifeBase,
+    lifeSpread,
+    upBias,
+    lateralSpread,
+    directionalBias = 0.35,
+    originSpreadX = 0.24,
+    originSpreadY = 0.3,
+    originSpreadZ = 0.2,
+  },
+) {
+  let spawned = 0;
+  for (let index = 0; index < data.length && spawned < count; index += 1) {
+    const particle = data[index];
+    if (particle.life > 0) {
+      continue;
+    }
+    const speed = speedBase + Math.random() * speedSpread;
+    const lateral = (Math.random() - 0.5) * lateralSpread;
+    particle.vx = direction * speed * (directionalBias + Math.random() * 0.65) + (Math.random() - 0.5) * lateralSpread;
+    particle.vy = upBias * (0.5 + Math.random() * 0.9) + speed * 0.22;
+    particle.vz = lateral;
+    particle.maxLife = lifeBase + Math.random() * lifeSpread;
+    particle.life = particle.maxLife;
+    positions.setXYZ(
+      index,
+      position.x + (Math.random() - 0.5) * originSpreadX,
+      position.y + (Math.random() - 0.5) * originSpreadY,
+      position.z + (Math.random() - 0.5) * originSpreadZ,
+    );
+    spawned += 1;
+  }
+  positions.needsUpdate = true;
+}
+
+function spawnImpactParticles(position, direction, kind, strength) {
+  if (!effects) {
+    return;
+  }
+
+  spawnBurstParticles(effects.gritData, effects.grit.geometry.attributes.position, position, {
+    count: Math.round(10 + strength * 12),
+    speedBase: 1.8,
+    speedSpread: 3.2,
+    direction,
+    lifeBase: 0.5,
+    lifeSpread: 0.5,
+    upBias: 3.6,
+    lateralSpread: 2.6,
+  });
+
+  if (kind === "body") {
+    spawnBurstParticles(effects.bloodData, effects.blood.geometry.attributes.position, position, {
+      count: Math.round(58 + strength * 54),
+      speedBase: 2.1,
+      speedSpread: 4.8,
+      direction,
+      lifeBase: 0.58,
+      lifeSpread: 0.72,
+      upBias: 2.9,
+      lateralSpread: 1.9,
+      directionalBias: 0.82,
+      originSpreadX: 0.18,
+      originSpreadY: 0.42,
+      originSpreadZ: 0.28,
+    });
+    spawnBurstParticles(effects.sparkData, effects.sparks.geometry.attributes.position, position, {
+      count: 8,
+      speedBase: 1.2,
+      speedSpread: 2.2,
+      direction,
+      lifeBase: 0.16,
+      lifeSpread: 0.18,
+      upBias: 1.8,
+      lateralSpread: 1.6,
+    });
+  } else {
+    spawnBurstParticles(effects.sparkData, effects.sparks.geometry.attributes.position, position, {
+      count: Math.round(24 + strength * 24),
+      speedBase: 2.4,
+      speedSpread: 4.6,
+      direction,
+      lifeBase: 0.2,
+      lifeSpread: 0.3,
+      upBias: 3.2,
+      lateralSpread: 3.4,
+    });
+  }
+}
+
+function updateBurstParticles(points, data, dt, { gravity, drag, killY, bounce = 0, onGroundHit }) {
+  const positions = points.geometry.attributes.position;
+  const dragFactor = Math.exp(-drag * dt);
+  for (let index = 0; index < data.length; index += 1) {
+    const particle = data[index];
+    if (particle.life <= 0) {
+      continue;
+    }
+    particle.life -= dt;
+    if (particle.life <= 0) {
+      positions.setXYZ(index, 0, -50, 0);
+      continue;
+    }
+    particle.vy -= gravity * dt;
+    particle.vx *= dragFactor;
+    particle.vz *= dragFactor;
+    const x = positions.getX(index) + particle.vx * dt;
+    const y = positions.getY(index) + particle.vy * dt;
+    const z = positions.getZ(index) + particle.vz * dt;
+    if (y <= killY && particle.vy < 0) {
+      onGroundHit?.(x, z);
+      if (bounce > 0 && -particle.vy > 1.7) {
+        // Skitter across the sand: restitution plus tangential friction.
+        particle.vy = -particle.vy * bounce * (0.75 + Math.random() * 0.35);
+        particle.vx *= 0.62;
+        particle.vz *= 0.62;
+        positions.setXYZ(index, x, killY + 0.005, z);
+        continue;
+      }
+      particle.life = 0;
+      positions.setXYZ(index, 0, -50, 0);
+      continue;
+    }
+    positions.setXYZ(index, x, y, z);
+  }
+  positions.needsUpdate = true;
+}
+
+function buildGroundPuffs() {
+  return [];
+
+  const puffs = [];
+
+  for (let index = 0; index < 34; index += 1) {
+    const puff = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.4, 1.4),
+      new THREE.MeshBasicMaterial({
+        color: 0xd8aa72,
+        map: smokeTexture,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    puff.rotation.x = -Math.PI / 2;
+    puff.position.y = GAME.sandSurfaceY + 0.04;
+    arenaRoot.add(puff);
+    puffs.push({
+      mesh: puff,
+      age: 1,
+      life: 1,
+      rise: 0,
+      driftX: 0,
+      driftZ: 0,
+      baseScale: 1,
+    });
+  }
+
+  return puffs;
+}
+
+function spawnGroundPuff(puffs, x, z, strength) {
+  const puff = puffs.find((candidate) => candidate.age >= candidate.life);
+  if (!puff) {
+    return;
+  }
+
+  puff.age = 0;
+  puff.life = 0.34 + strength * 0.16;
+  puff.rise = 0.28 + strength * 0.22;
+  puff.driftX = (Math.random() - 0.5) * 0.9;
+  puff.driftZ = (Math.random() - 0.5) * 0.55;
+  puff.baseScale = 0.7 + strength * 0.9;
+  puff.mesh.position.set(x, GAME.sandSurfaceY + 0.05, z);
+  puff.mesh.material.opacity = 0.3 + strength * 0.16;
+  puff.mesh.scale.setScalar(puff.baseScale);
+}
+
+function updateGroundPuffs(puffs, dt) {
+  for (const puff of puffs) {
+    puff.age += dt;
+    if (puff.age >= puff.life || puff.age < 0) {
+      puff.age = puff.life;
+      puff.mesh.material.opacity = 0;
+      continue;
+    }
+
+    const progress = puff.age / puff.life;
+    const fade = 1 - progress;
+    puff.mesh.position.x += puff.driftX * dt;
+    puff.mesh.position.z += puff.driftZ * dt;
+    puff.mesh.position.y = GAME.sandSurfaceY + 0.05 + progress * puff.rise;
+    puff.mesh.material.opacity = fade * 0.34;
+    puff.mesh.scale.setScalar(puff.baseScale + progress * 1.2);
+  }
+}
+
+function buildSandMarks() {
+  return [];
+}
+
+function markConfig(kind, strength) {
+  if (kind === "scuff") {
+    return {
+      texture: scuffTexture,
+      width: 0.72 + strength * 0.34,
+      length: 0.28 + strength * 0.16,
+      opacity: 0.12 + strength * 0.07,
+      life: 13 + strength * 5,
+      color: 0x6d4828,
+    };
+  }
+
+  if (kind === "impact") {
+    return {
+      texture: impactSandTexture,
+      width: 0.95 + strength * 0.38,
+      length: 0.62 + strength * 0.28,
+      opacity: 0.14 + strength * 0.08,
+      life: 18 + strength * 6,
+      color: 0x624023,
+    };
+  }
+
+  if (kind === "blood") {
+    return {
+      texture: bloodSpatterTexture,
+      width: 0.74 + strength * 0.38,
+      length: 0.46 + strength * 0.24,
+      opacity: 0.7 + strength * 0.12,
+      life: 180 + strength * 30,
+      color: 0xffffff,
+    };
+  }
+
+  if (kind === "bloodDrop") {
+    return {
+      texture: bloodDropTexture,
+      width: 0.18 + strength * 0.34,
+      length: 0.14 + strength * 0.3,
+      opacity: 0.72 + strength * 0.16,
+      life: 180 + strength * 24,
+      color: 0xffffff,
+    };
+  }
+
+  if (kind === "landing") {
+    return {
+      texture: impactSandTexture,
+      width: 0.74 + strength * 0.24,
+      length: 0.48 + strength * 0.18,
+      opacity: 0.12 + strength * 0.06,
+      life: 12 + strength * 5,
+      color: 0x684527,
+    };
+  }
+
+  return {
+    texture: footprintTexture,
+    width: 0.28 + strength * 0.08,
+    length: 0.58 + strength * 0.12,
+    opacity: 0.1 + strength * 0.06,
+    life: 10 + strength * 4,
+    color: 0x6c492b,
+  };
+}
+
+function spawnSandMark(marks, x, z, facing, kind = "footprint", strength = 1, lateral = 0) {
+  if (!marks?.length) {
+    return;
+  }
+
+  const mark =
+    marks.find((candidate) => candidate.age >= candidate.life) ??
+    marks.reduce((oldest, candidate) => (candidate.age > oldest.age ? candidate : oldest), marks[0]);
+
+  if (!mark) {
+    return;
+  }
+
+  const config = markConfig(kind, strength);
+  const jitter = (Math.random() - 0.5) * 0.18;
+  mark.age = 0;
+  mark.life = config.life;
+  mark.baseOpacity = config.opacity;
+  mark.kind = kind;
+  mark.mesh.position.set(x, GAME.sandSurfaceY - 0.006, z + lateral);
+  mark.mesh.rotation.set(-Math.PI / 2, 0, (facing === 1 ? -Math.PI / 2 : Math.PI / 2) + jitter);
+  mark.baseScaleX = config.width * (0.92 + Math.random() * 0.16);
+  mark.baseScaleY = config.length * (0.9 + Math.random() * 0.18);
+  mark.mesh.scale.set(mark.baseScaleX, mark.baseScaleY, 1);
+  mark.mesh.material.map = config.texture;
+  mark.mesh.material.color.setHex(config.color);
+  mark.mesh.material.opacity = config.opacity;
+  mark.mesh.material.needsUpdate = true;
+}
+
+function spawnBloodGroundSplatter(marks, x, z, direction, strength = 1) {
+  if (!marks) {
+    return;
+  }
+
+  const smearCount = Math.round(2 + strength * 2);
+  for (let index = 0; index < smearCount; index += 1) {
+    const throwX = direction * (0.32 + Math.random() * (1.0 + strength * 0.7));
+    const spreadZ = (Math.random() - 0.5) * (0.7 + strength * 0.8);
+    spawnSandMark(
+      marks,
+      x + throwX,
+      z + spreadZ,
+      direction,
+      "blood",
+      0.48 + Math.random() * 0.45 + strength * 0.16,
+    );
+  }
+
+  const dropCount = Math.round(8 + strength * 9);
+  for (let index = 0; index < dropCount; index += 1) {
+    const travel = Math.pow(Math.random(), 0.72) * (1.4 + strength * 2.2);
+    const fan = (Math.random() - 0.5) * (0.7 + travel * 0.34);
+    spawnSandMark(
+      marks,
+      x + direction * (0.22 + travel),
+      z + fan,
+      direction,
+      "bloodDrop",
+      0.22 + Math.random() * 0.56,
+    );
+  }
+}
+
+function updateSandMarks(marks, dt) {
+  for (const mark of marks) {
+    mark.age += dt;
+    if (mark.age >= mark.life) {
+      mark.mesh.material.opacity = 0;
+      continue;
+    }
+
+    const progress = mark.age / mark.life;
+    const bloodLike = mark.kind === "blood" || mark.kind === "bloodDrop";
+    const fade = bloodLike ? 1 - Math.pow(progress, 3.4) * 0.18 : 1 - Math.pow(progress, 1.7);
+    const settle = mark.kind === "footprint" ? 1 : bloodLike ? 1 + progress * 0.018 : 1 + progress * 0.06;
+    mark.mesh.material.opacity = mark.baseOpacity * fade;
+    mark.mesh.scale.set(mark.baseScaleX * settle, mark.baseScaleY * settle, 1);
+  }
+}
+
+function clearSandMarks(marks) {
+  for (const mark of marks) {
+    mark.age = mark.life;
+    mark.mesh.material.opacity = 0;
+  }
+}
+
+function buildDamagePopups() {
+  const popups = [];
+  for (let index = 0; index < 10; index += 1) {
+    const canvasEl = document.createElement("canvas");
+    canvasEl.width = 256;
+    canvasEl.height = 128;
+    const texture = new THREE.CanvasTexture(canvasEl);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        opacity: 0,
+        depthTest: true,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+      }),
+    );
+    sprite.scale.set(1.5, 0.75, 1);
+    sprite.renderOrder = 1200;
+    sprite.visible = false;
+    arenaRoot.add(sprite);
+    popups.push({ sprite, texture, canvasEl, age: 1, life: 1, baseScale: 1, driftX: 0 });
+  }
+  return popups;
+}
+
+function drawPopupText(popup, text, color) {
+  const context = popup.canvasEl.getContext("2d");
+  context.clearRect(0, 0, 256, 128);
+  context.font = "900 60px 'Cinzel', 'Arial Black', serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineWidth = 11;
+  context.lineJoin = "round";
+  context.strokeStyle = "rgba(22, 9, 4, 0.94)";
+  context.strokeText(text, 128, 66);
+  context.fillStyle = color;
+  context.fillText(text, 128, 66);
+  popup.texture.needsUpdate = true;
+}
+
+function spawnDamagePopup(x, y, z, text, color, scale = 1) {
+  const popup = damagePopups.find((candidate) => candidate.age >= candidate.life) ?? damagePopups[0];
+  drawPopupText(popup, text, color);
+  popup.age = 0;
+  popup.life = 0.95;
+  popup.baseScale = scale;
+  popup.driftX = (Math.random() - 0.5) * 0.5;
+  popup.sprite.position.set(x, y, z);
+  popup.sprite.visible = true;
+  popup.sprite.material.opacity = 0;
+}
+
+function updateDamagePopups(dt) {
+  for (const popup of damagePopups) {
+    if (popup.age >= popup.life) {
+      if (popup.sprite.visible) {
+        popup.sprite.visible = false;
+        popup.sprite.material.opacity = 0;
+      }
+      continue;
+    }
+    popup.age += dt;
+    const progress = clamp(popup.age / popup.life, 0, 1);
+    const appear = smoothstep(0, 0.14, progress);
+    const fade = 1 - smoothstep(0.55, 1, progress);
+    popup.sprite.material.opacity = appear * fade;
+    popup.sprite.position.y += dt * (1.5 - progress * 0.8);
+    popup.sprite.position.x += popup.driftX * dt;
+    const pop = (1.32 - easeOutQuad(Math.min(progress * 3, 1)) * 0.32) * popup.baseScale;
+    popup.sprite.scale.set(1.5 * pop, 0.75 * pop, 1);
+  }
+}
+
+function createFighter({ accentColor, armorColor, side, shieldType }) {
+  const root = new THREE.Group();
+  const torso = new THREE.Group();
+  root.add(torso);
+  const clothPieces = [];
+
+  const skin = new THREE.MeshStandardMaterial({ color: 0xd4a273, roughness: 0.95 });
+  const armor = new THREE.MeshPhysicalMaterial({
+    color: armorColor,
+    roughness: 0.34,
+    metalness: 0.68,
+    clearcoat: 0.34,
+  });
+  const cloth = new THREE.MeshStandardMaterial({
+    color: accentColor,
+    roughness: 0.8,
+    metalness: 0.02,
+  });
+  const bronze = new THREE.MeshPhysicalMaterial({
+    color: 0xb8894a,
+    roughness: 0.36,
+    metalness: 0.7,
+    clearcoat: 0.2,
+  });
+  const toenail = new THREE.MeshStandardMaterial({ color: 0xf0d8bd, roughness: 0.78 });
+
+  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.72, 1.95, 5, 12), skin);
+  chest.position.y = 2.6;
+  chest.castShadow = true;
+  torso.add(chest);
+
+  const cuirass = new THREE.Mesh(new THREE.CapsuleGeometry(0.76, 1.35, 4, 12), armor);
+  cuirass.position.y = 2.55;
+  cuirass.scale.set(1, 1, 0.68);
+  cuirass.castShadow = true;
+  torso.add(cuirass);
+
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.06, 10, 28), bronze);
+  belt.rotation.x = Math.PI / 2;
+  belt.position.y = 1.94;
+  torso.add(belt);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 24), armor);
+  head.position.y = 4.05;
+  head.castShadow = true;
+  torso.add(head);
+
+  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.9, 0.96), cloth);
+  crest.position.set(0, 4.6, 0);
+  crest.castShadow = true;
+  torso.add(crest);
+
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.18), bronze);
+  visor.position.set(0, 3.95, 0.36);
+  torso.add(visor);
+
+  const shoulderLeft = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.52), armor);
+  shoulderLeft.position.set(-0.78, 3.24, 0);
+  shoulderLeft.castShadow = true;
+  torso.add(shoulderLeft);
+
+  const shoulderRight = shoulderLeft.clone();
+  shoulderRight.position.x = 0.78;
+  torso.add(shoulderRight);
+
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.62, 1.05, 20), cloth);
+  skirt.position.y = 1.56;
+  skirt.castShadow = true;
+  torso.add(skirt);
+
+  const swordArm = new THREE.Group();
+  swordArm.position.set(0.92 * side, 2.9, 0.12);
+  torso.add(swordArm);
+
+  const swordUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.96, 4, 8), armor);
+  swordUpper.rotation.z = Math.PI / 2;
+  swordUpper.castShadow = true;
+  swordArm.add(swordUpper);
+
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.07, 2.7), bronze);
+  blade.position.set(1.42 * side, -0.08, 0);
+  blade.rotation.z = Math.PI / 2;
+  blade.castShadow = true;
+  swordArm.add(blade);
+
+  const weaponTrail = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.8, 0.85),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      map: slashTexture,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  weaponTrail.position.set(1.36 * side, -0.06, -0.12);
+  weaponTrail.rotation.set(0, 0, Math.PI / 2);
+  swordArm.add(weaponTrail);
+
+  const shieldArm = new THREE.Group();
+  shieldArm.position.set(-0.88 * side, 2.82, 0.2);
+  torso.add(shieldArm);
+
+  const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.96, 4, 8), armor);
+  arm.rotation.z = Math.PI / 2;
+  arm.castShadow = true;
+  shieldArm.add(arm);
+
+  let shield;
+  if (shieldType === "rect") {
+    shield = new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.64, 0.16), armor);
+    shield.position.set(-0.92 * side, -0.02, 0.04);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.26, 0.04), bronze);
+    bar.position.set(0, 0, 0.11);
+    shield.add(bar);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.7, 0.04), bronze);
+    trim.position.set(0, 0, 0.1);
+    shield.add(trim);
+  } else {
+    shield = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.18, 32), armor);
+    shield.rotation.z = Math.PI / 2;
+    shield.position.set(-0.82 * side, 0, 0);
+    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), bronze);
+    boss.position.set(0, 0, 0.12);
+    shield.add(boss);
+    const trim = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.05, 8, 30), bronze);
+    trim.rotation.x = Math.PI / 2;
+    trim.position.set(0, 0, 0.1);
+    shield.add(trim);
+  }
+  shield.castShadow = true;
+  shieldArm.add(shield);
+
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.35, 1.1, 0);
+  torso.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.35, 1.1, 0);
+  torso.add(rightLeg);
+
+  const leftThigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 1.22, 5, 10), skin);
+  leftThigh.position.y = -0.72;
+  leftThigh.castShadow = true;
+  leftLeg.add(leftThigh);
+
+  const rightThigh = leftThigh.clone();
+  rightLeg.add(rightThigh);
+
+  const leftGreave = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.78, 0.24), bronze);
+  leftGreave.position.set(0, -1.2, 0.06);
+  leftLeg.add(leftGreave);
+
+  const rightGreave = leftGreave.clone();
+  rightLeg.add(rightGreave);
+
+  for (const [legGroup, footSide] of [
+    [leftLeg, -1],
+    [rightLeg, 1],
+  ]) {
+    const foot = new THREE.Group();
+    foot.position.set(0, -1.66, 0.0);
+    legGroup.add(foot);
+
+    // Reference-style human foot (mirrors the GLTF rig in
+    // scripts/generate_assets.mjs): a single long, thin, FLAT sandal built
+    // long-along local +x, then yawed by footShape so heel->toe reads across the
+    // screen in profile toward the opponent — instead of the old chunky block
+    // that foreshortened into a horse-hoof stub. The -0.9 yaw cancels the ~0.9rad
+    // cumulative body turn of the 3/4 stance (see generate_assets.mjs for the
+    // measured derivation); this fallback only flashes before the GLTF loads, so
+    // the value is the primary rig's best-effort match. Dark leather caliga
+    // contrasts with the skin leg, skin toes/heel peek out front and back.
+    // Local axes: +x = heel(-)->toe(+), y = up, z = lateral width.
+    const footLeather = new THREE.MeshStandardMaterial({ color: 0x4c2d1a, roughness: 0.9 });
+    const footLeatherMid = new THREE.MeshStandardMaterial({ color: 0x7a4a2b, roughness: 0.85 });
+    const footShape = new THREE.Group();
+    footShape.rotation.set(0, -0.9 + footSide * 0.28, 0);
+    foot.add(footShape);
+
+    const addFootMesh = (geo, mat, pos, rot) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(...pos);
+      if (rot) mesh.rotation.set(...rot);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      footShape.add(mesh);
+      return mesh;
+    };
+
+    // Rounded human foot over a thin dark caliga sole. Ovals and toe beads are
+    // deliberately readable at the game camera distance; boxes read as hooves.
+    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), footLeather, [0.25, -0.15, 0], null).scale.set(5.1, 0.16, 1.28);
+    addFootMesh(new THREE.SphereGeometry(0.16, 22, 12), skin, [0.3, -0.075, 0], null).scale.set(3.75, 0.32, 0.96);
+    addFootMesh(new THREE.SphereGeometry(0.125, 18, 10), skin, [0.78, -0.06, 0], null).scale.set(1.42, 0.34, 1.46);
+    addFootMesh(new THREE.SphereGeometry(0.11, 14, 10), skin, [-0.26, -0.074, 0], null).scale.set(1.12, 0.4, 0.82);
+
+    const toeOffsets = [-0.13, -0.066, 0, 0.066, 0.13];
+    const toeScales = [
+      [0.64, 0.46, 0.5],
+      [0.76, 0.55, 0.58],
+      [0.82, 0.6, 0.62],
+      [0.72, 0.52, 0.56],
+      [0.58, 0.42, 0.46],
+    ];
+    for (let toeIndex = 0; toeIndex < toeOffsets.length; toeIndex += 1) {
+      addFootMesh(new THREE.SphereGeometry(0.1, 12, 8), skin, [1.06, 0.035, toeOffsets[toeIndex]], null).scale.set(...toeScales[toeIndex]);
+      addFootMesh(new THREE.SphereGeometry(0.046, 8, 6), toenail, [1.13, 0.08, toeOffsets[toeIndex]], null).scale.set(1.1, 0.2, 0.72);
+    }
+
+    for (const [strapX, strapLength] of [
+      [0.18, 0.28],
+      [0.5, 0.33],
+      [-0.16, 0.23],
+    ]) {
+      addFootMesh(new THREE.CapsuleGeometry(0.021, strapLength, 4, 8), footLeatherMid, [strapX, 0.025, 0], [
+        Math.PI / 2,
+        0,
+        footSide * 0.035,
+      ]);
+    }
+  }
+
+  for (const offset of [-0.22, 0.22]) {
+    const clothStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 1.25, 2, 8), cloth);
+    clothStrip.position.set(offset, 1.18, 0.56);
+    tagAnimatedCloth(clothStrip, { phase: offset > 0 ? 0.2 : 0.8, amplitude: 0.03 });
+    torso.add(clothStrip);
+    clothPieces.push(clothStrip);
+  }
+
+  const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 1.4, 2, 12), cloth);
+  cape.position.set(0, 2.2, -0.44);
+  cape.rotation.x = 0.08;
+  tagAnimatedCloth(cape, { phase: side > 0 ? 1.2 : 0.5, amplitude: 0.04 });
+  torso.add(cape);
+  clothPieces.push(cape);
+
+  const arenaMarker = new THREE.Mesh(
+    new THREE.RingGeometry(1.05, 1.36, 40),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  arenaMarker.rotation.x = -Math.PI / 2;
+  arenaMarker.position.y = 0.06;
+  arenaMarker.visible = false;
+  root.add(arenaMarker);
+
+  const groundShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(1.16, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x27170e,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    }),
+  );
+  groundShadow.rotation.x = -Math.PI / 2;
+  groundShadow.position.y = 0.04;
+  groundShadow.visible = false;
+  root.add(groundShadow);
+
+  const accentLight = new THREE.PointLight(accentColor, 0.75, 7, 2);
+  accentLight.position.set(0, 2.8, 0.8);
+  root.add(accentLight);
+
+  root.scale.setScalar(1.18);
+  const motion = createMotionState();
+
+  return {
+    root,
+    motionRoot: root,
+    poseRoot: root,
+    torso,
+    swordArm,
+    shieldArm,
+    leftLeg,
+    rightLeg,
+    arenaMarker,
+    groundShadow,
+    weaponTrail,
+    accentLight,
+    clothPieces,
+    motion,
+    flashMaterials: collectFlashMaterials(root),
+    lastHurtFlash: 0,
+    usingClips: false,
+    assetBacked: false,
+  };
+}
+
+function namedNode(root, name) {
+  return root.getObjectByName(name) ?? null;
+}
+
+function collectNamedNodes(root, prefix) {
+  const results = [];
+  root.traverse((child) => {
+    if (child.name && child.name.startsWith(prefix)) {
+      results.push(child);
+    }
+  });
+  return results;
+}
+
+function configureLoadedMesh(mesh) {
+  if (!mesh?.isMesh) {
+    return;
+  }
+  cloneMaterialIfNeeded(mesh);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+}
+
+function disposeObjectTree(object) {
+  object?.traverse?.((child) => {
+    if (child.geometry?.dispose) {
+      child.geometry.dispose();
+    }
+
+    const materials = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
+    for (const material of materials) {
+      material.dispose?.();
+    }
+  });
+}
+
+function configureClipAction(action, name) {
+  if (!action) {
+    return;
+  }
+
+  const oneShotClips = new Set(["punch", "slash", "hurt", "ko", "recover"]);
+  if (oneShotClips.has(name)) {
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+  } else {
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.clampWhenFinished = false;
+  }
+  action.enabled = true;
+}
+
+// Nodes the per-frame motion overlay nudges on top of clip playback. Their
+// pure clip pose is restored before every mixer update and re-captured after,
+// so overlay deltas can never compound while an action is frozen or clamped
+// at its final frame (the mixer only rewrites bindings when time advances).
+const OVERLAY_NODE_KEYS = [
+  "swordArm",
+  "swordElbow",
+  "shieldArm",
+  "shieldElbow",
+  "spineRig",
+  "neckRig",
+  "leftLeg",
+  "rightLeg",
+  "leftKnee",
+  "rightKnee",
+  "leftFoot",
+  "rightFoot",
+];
+
+function restoreFighterClipPose(fighter) {
+  if (!fighter.clipPose) {
+    return;
+  }
+  for (const [key, euler] of fighter.clipPose) {
+    fighter[key].rotation.set(euler[0], euler[1], euler[2]);
+  }
+}
+
+function captureFighterClipPose(fighter) {
+  if (!fighter.clipPose) {
+    fighter.clipPose = OVERLAY_NODE_KEYS.filter((key) => fighter[key]?.rotation).map((key) => [key, [0, 0, 0]]);
+  }
+  for (const entry of fighter.clipPose) {
+    const rotation = fighter[entry[0]].rotation;
+    entry[1][0] = rotation.x;
+    entry[1][1] = rotation.y;
+    entry[1][2] = rotation.z;
+  }
+}
+
+function playFighterClip(fighter, clipName, { restart = false, fade = 0.14, timeScale = 1 } = {}) {
+  if (!fighter.actions?.[clipName]) {
+    return;
+  }
+
+  const nextAction = fighter.actions[clipName];
+  nextAction.enabled = true;
+  nextAction.setEffectiveTimeScale(timeScale);
+  nextAction.setEffectiveWeight(1);
+
+  if (fighter.activeClip === clipName && !restart) {
+    return;
+  }
+
+  if (restart) {
+    nextAction.reset();
+  }
+
+  if (fighter.activeAction && fighter.activeAction !== nextAction) {
+    if (fighter.activeAction.getEffectiveTimeScale() === 0) {
+      // Warped cross-fades divide by the outgoing timeScale; a frozen action
+      // would poison the fade with NaN.
+      fighter.activeAction.setEffectiveTimeScale(1);
+    }
+    nextAction.reset();
+    nextAction.play();
+    nextAction.crossFadeFrom(fighter.activeAction, fade, true);
+  } else {
+    nextAction.play();
+  }
+
+  fighter.activeAction = nextAction;
+  fighter.activeClip = clipName;
+}
+
+function createMotionState() {
+  return {
+    bob: 0,
+    leanX: 0,
+    leanZ: 0,
+    poseYaw: 0,
+    posePitch: 0,
+    poseRoll: 0,
+    rootBob: 0,
+    rootJolt: 0,
+    landing: 0,
+    impact: 0,
+    plant: 0,
+    contact: 0,
+    block: 0,
+    reaction: 0,
+    breath: 0,
+    sway: 0,
+    followThrough: 0,
+    shieldLag: 0,
+    swordLag: 0,
+    headYaw: 0,
+    headPitch: 0,
+    stepPhase: Math.random() * Math.PI * 2,
+    wasGrounded: true,
+    lastMoveInput: 0,
+    lastAttackType: null,
+    lastFacing: 1,
+  };
+}
+
+function collectFlashMaterials(root) {
+  const seen = new Set();
+  const entries = [];
+  root.traverse((child) => {
+    if (!child.isMesh || !child.material) {
+      return;
+    }
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of materials) {
+      if (!material.emissive || seen.has(material)) {
+        continue;
+      }
+      seen.add(material);
+      entries.push({
+        material,
+        baseHex: material.emissive.getHex(),
+        baseIntensity: material.emissiveIntensity ?? 1,
+      });
+    }
+  });
+  return entries;
+}
+
+function applyHurtFlash(fighter, player) {
+  if (!fighter.flashMaterials || !(fighter.lastHurtFlash > 0)) {
+    fighter.lastHurtFlash = 0;
+    return;
+  }
+
+  for (const entry of fighter.flashMaterials) {
+    entry.material.emissive.setHex(entry.baseHex);
+    entry.material.emissiveIntensity = entry.baseIntensity;
+  }
+  fighter.lastHurtFlash = 0;
+}
+
+function clampLimbRotation(node, minX, maxX, maxY = 0.2, maxZ = 0.5) {
+  if (!node?.rotation) {
+    return;
+  }
+
+  node.rotation.x = clamp(node.rotation.x, minX, maxX);
+  node.rotation.y = clamp(node.rotation.y, -maxY, maxY);
+  node.rotation.z = clamp(node.rotation.z, -maxZ, maxZ);
+}
+
+// The shield arm is rotation-only in the new rig; keep it inside an
+// anatomically plausible guard cone so overlay boosts never dislocate it.
+function clampShieldArmPose(node) {
+  if (!node?.rotation) {
+    return;
+  }
+
+  node.rotation.x = clamp(node.rotation.x, -0.3, 0.8);
+  node.rotation.y = clamp(node.rotation.y, 0.02, 1.3);
+  // cap the cross-body sweep so the shield can never be carried past the
+  // chest midline into the torso
+  node.rotation.z = clamp(node.rotation.z, -1.0, 0.28);
+}
+
+function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }) {
+  const shieldRound = namedNode(root, "shieldRound");
+  const shieldRect = namedNode(root, "shieldRect");
+  if (shieldRound) {
+    shieldRound.visible = shieldType !== "rect";
+  }
+  if (shieldRect) {
+    shieldRect.visible = shieldType === "rect";
+  }
+
+  root.traverse((child) => {
+    if (!child.isMesh) {
+      return;
+    }
+
+    configureLoadedMesh(child);
+
+    const material = Array.isArray(child.material) ? child.material[0] : child.material;
+    if (!material) {
+      return;
+    }
+
+    const isShieldMesh =
+      child.name.toLowerCase().includes("shield") || child.parent?.name?.toLowerCase().includes("shield");
+
+    if (child.name.includes("Greave")) {
+      // Bronze ocrea (shin guard) instead of the generic mirror-chrome armor
+      // treatment — greaves are cast/worked bronze, not polished plate.
+      material.color.setHex(0x9c6f38);
+      if ("metalness" in material) {
+        material.metalness = 0.72;
+      }
+      if ("roughness" in material) {
+        material.roughness = 0.44;
+      }
+      material.envMapIntensity = 0.8;
+      material.needsUpdate = true;
+    } else if (material.name.includes("mat_skin")) {
+      // Sun-tanned, oiled skin: mottled tone, sweat-sheen roughness breakup.
+      material.color.setHex(side > 0 ? 0xcf9468 : 0xb9805a);
+      material.map = proceduralTextures.skin ?? null;
+      material.bumpMap = proceduralTextures.skinBump ?? null;
+      material.bumpScale = 0.04;
+      material.roughnessMap = proceduralTextures.skinRough ?? null;
+      if ("roughness" in material) {
+        material.roughness = 0.58;
+      }
+      if ("clearcoat" in material) {
+        material.clearcoat = 0.26;
+        material.clearcoatRoughness = 0.44;
+      }
+      material.needsUpdate = true;
+    } else if (material.name.includes("mat_leather")) {
+      material.bumpMap = proceduralTextures.skinBump ?? null;
+      material.bumpScale = 0.05;
+      material.roughnessMap = proceduralTextures.skinRough ?? null;
+      if ("roughness" in material) {
+        material.roughness = 0.74;
+      }
+      material.envMapIntensity = 0.38;
+      material.needsUpdate = true;
+    } else if (material.name.includes("mat_cloth")) {
+      material.color.setHex(accentColor);
+      if (sceneAssets.textures.cloth) {
+        material.map = sceneAssets.textures.cloth;
+        material.bumpMap = sceneAssets.textures.cloth;
+        material.bumpScale = 0.04;
+        material.needsUpdate = true;
+      }
+    } else if (material.name.includes("mat_armor")) {
+      const isHelmetMesh =
+        child.name.toLowerCase().includes("helm") ||
+        child.name.toLowerCase().includes("cheek") ||
+        child.parent?.name?.toLowerCase().includes("helmet");
+      material.color.setHex(isHelmetMesh ? (side > 0 ? 0xbfc3c4 : 0xb7cad6) : armorColor);
+      if (material.emissive) {
+        material.emissive.setHex(isHelmetMesh ? 0x1c2022 : 0x2c2b28);
+        material.emissiveIntensity = isHelmetMesh ? 0.015 : 0.025;
+      }
+      if ("metalness" in material) {
+        material.metalness = isHelmetMesh ? 0.76 : 0.82;
+      }
+      if ("roughness" in material) {
+        material.roughness = isHelmetMesh ? 0.64 : 0.5;
+      }
+      if ("clearcoat" in material) {
+        material.clearcoat = isHelmetMesh ? 0.06 : 0.1;
+      }
+      material.map = proceduralTextures.armor;
+      material.normalMap = proceduralTextures.armorNormal;
+      material.normalScale = new THREE.Vector2(isHelmetMesh ? 0.42 : 0.58, isHelmetMesh ? 0.42 : 0.58);
+      material.roughnessMap = proceduralTextures.armorRough;
+      material.envMapIntensity = isHelmetMesh ? 0.28 : 0.62;
+      material.needsUpdate = true;
+    } else if (material.name.includes("mat_dark_metal")) {
+      material.color.setHex(isShieldMesh ? (side > 0 ? 0xcab48a : 0x99b5cb) : side > 0 ? 0xdedbd0 : 0xc9d7e2);
+      if (material.emissive) {
+        material.emissive.setHex(isShieldMesh ? (side > 0 ? 0x4a3824 : 0x2d3f4d) : side > 0 ? 0x403c34 : 0x303a42);
+        material.emissiveIntensity = isShieldMesh ? 0.05 : 0.07;
+      }
+      if ("metalness" in material) {
+        material.metalness = 0.86;
+      }
+      if ("roughness" in material) {
+        material.roughness = 0.46;
+      }
+      if ("clearcoat" in material) {
+        material.clearcoat = 0.06;
+      }
+      material.map = null;
+      material.normalMap = proceduralTextures.metalNormal;
+      material.normalScale = new THREE.Vector2(0.38, 0.38);
+      material.roughnessMap = proceduralTextures.metalRough;
+      material.envMapIntensity = 0.58;
+      material.needsUpdate = true;
+      // shield faces are open lathe/cylinder surfaces; the camera mostly sees
+      // their backs on the near fighter, so culling makes the parmula an empty ring
+      if (child.name === "rectShieldFace" || child.parent?.name === "shieldRound") {
+        material.side = THREE.DoubleSide;
+      }
+      if (child.name === "rectShieldFace" && sceneAssets.textures.shieldRect) {
+        material.map = sceneAssets.textures.shieldRect;
+        material.color.setHex(side > 0 ? 0xd1b98a : 0xa9c7dc);
+        material.needsUpdate = true;
+      }
+      if (child.parent?.name === "shieldRound" && sceneAssets.textures.shieldRound) {
+        material.map = sceneAssets.textures.shieldRound;
+        material.color.setHex(side > 0 ? 0xd1b98a : 0xa9c7dc);
+        material.needsUpdate = true;
+      }
+    } else if (material.name.includes("mat_bronze")) {
+      material.color.offsetHSL(0, 0, side > 0 ? -0.02 : 0.01);
+      material.map = sceneAssets.textures.metal ?? proceduralTextures.metal;
+      material.normalMap = proceduralTextures.metalNormal;
+      material.normalScale = new THREE.Vector2(0.32, 0.32);
+      material.roughnessMap = proceduralTextures.metalRough;
+      if ("metalness" in material) {
+        material.metalness = 0.72;
+      }
+      if ("roughness" in material) {
+        material.roughness = 0.5;
+      }
+      if ("clearcoat" in material) {
+        material.clearcoat = 0.06;
+      }
+      material.envMapIntensity = 0.58;
+      material.needsUpdate = true;
+    }
+
+    // Arena dust settles on everything below the knee: each mesh owns a
+    // cloned material, so darken and matte the feet and shins per-mesh.
+    if (
+      !child.name.includes("Greave") &&
+      ["SandalSole", "BareFoot", "ForefootPad", "Toe_", "Ankle", "Calf", "Strap_"].some((part) => child.name.includes(part))
+    ) {
+      const isLeatherFootPart =
+        child.name.includes("SandalSole") || child.name.includes("Strap_") || child.name.includes("AnkleWrap") || child.name.includes("AnkleKnot");
+      // Dust leather heavily, but keep exposed skin warm and readable so the
+      // lower silhouette does not collapse into one hoof-like brown block.
+      material.color.offsetHSL(isLeatherFootPart ? 0.01 : 0.002, isLeatherFootPart ? -0.07 : -0.01, isLeatherFootPart ? -0.16 : 0.01);
+      if ("roughness" in material) {
+        material.roughness = Math.min(1, material.roughness + (isLeatherFootPart ? 0.34 : 0.12));
+      }
+      material.needsUpdate = true;
+    }
+  });
+}
+
+function createAssetBackedFighter({ accentColor, armorColor, side, shieldType }) {
+  const template = sceneAssets.fighterTemplate?.scene;
+  if (!template) {
+    return createFighter({ accentColor, armorColor, side, shieldType });
+  }
+
+  const poseRoot = template.clone(true);
+  applyFighterVariant(poseRoot, { accentColor, armorColor, shieldType, side });
+  const poseBounds = new THREE.Box3().setFromObject(poseRoot);
+  if (Number.isFinite(poseBounds.min.y)) {
+    poseRoot.position.y -= poseBounds.min.y;
+  }
+  if (side < 0) {
+    // Mirror the second fighter so both duelists lead with the sword side.
+    // The renderer flips face winding automatically for negative scale.
+    poseRoot.scale.x = -1;
+  }
+  const motionRoot = new THREE.Group();
+  motionRoot.name = "fighterMotionRoot";
+  motionRoot.add(poseRoot);
+
+  const torso = namedNode(poseRoot, "torso") ?? poseRoot;
+  const swordArm = namedNode(poseRoot, "swordArm") ?? torso;
+  const shieldArm = namedNode(poseRoot, "shieldArm") ?? torso;
+  const swordElbow = namedNode(poseRoot, "swordElbow");
+  const shieldElbow = namedNode(poseRoot, "shieldElbow");
+  const spineRig = namedNode(poseRoot, "spineRig");
+  const pelvisRig = namedNode(poseRoot, "pelvisRig");
+  const neckRig = namedNode(poseRoot, "neckRig");
+  const gladius = namedNode(poseRoot, "gladius");
+  const leftLeg = namedNode(poseRoot, "leftLeg") ?? torso;
+  const rightLeg = namedNode(poseRoot, "rightLeg") ?? torso;
+  const leftKnee = namedNode(poseRoot, "leftKnee") ?? leftLeg;
+  const rightKnee = namedNode(poseRoot, "rightKnee") ?? rightLeg;
+  const leftFoot = namedNode(poseRoot, "leftFoot") ?? leftKnee;
+  const rightFoot = namedNode(poseRoot, "rightFoot") ?? rightKnee;
+  const clothPieces = [
+    ...collectNamedNodes(poseRoot, "clothStrip"),
+    ...collectNamedNodes(poseRoot, "backCape"),
+  ];
+
+  clothPieces.forEach((mesh, index) => {
+    tagAnimatedCloth(mesh, { phase: index * 0.28, amplitude: mesh.name === "backCape" ? 0.025 : 0.02 });
+  });
+
+  const arenaMarker = new THREE.Mesh(
+    new THREE.RingGeometry(1.02, 1.16, 42),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  arenaMarker.rotation.x = -Math.PI / 2;
+  arenaMarker.position.y = 0.06;
+  arenaMarker.visible = false;
+  motionRoot.add(arenaMarker);
+
+  const groundShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(1.18, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x27170e,
+      map: softDiscTexture,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    }),
+  );
+  groundShadow.rotation.x = -Math.PI / 2;
+  groundShadow.position.y = 0.04;
+  groundShadow.visible = false;
+  motionRoot.add(groundShadow);
+
+  const accentLight = new THREE.PointLight(accentColor, 0.4, 6.5, 2);
+  accentLight.position.set(0, 2.9, 0.9);
+  motionRoot.add(accentLight);
+
+  const weaponTrail = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.9, 0.8),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      map: slashTexture,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  );
+  weaponTrail.position.set(0, -0.95, 0);
+  weaponTrail.rotation.set(0, 0, Math.PI / 2);
+  (gladius ?? swordArm).add(weaponTrail);
+
+  motionRoot.scale.setScalar(1.18);
+
+  const mixer = sceneAssets.fighterTemplate.animations?.length ? new THREE.AnimationMixer(poseRoot) : null;
+  const actions = {};
+  if (mixer) {
+    for (const clip of sceneAssets.fighterTemplate.animations) {
+      const action = mixer.clipAction(clip);
+      configureClipAction(action, clip.name);
+      action.stop();
+      actions[clip.name] = action;
+    }
+  }
+
+  const motion = createMotionState();
+  const fighter = {
+    root: motionRoot,
+    motionRoot,
+    poseRoot,
+    torso,
+    swordArm,
+    shieldArm,
+    swordElbow,
+    shieldElbow,
+    spineRig,
+    pelvisRig,
+    neckRig,
+    gladius,
+    leftLeg,
+    rightLeg,
+    leftKnee,
+    rightKnee,
+    leftFoot,
+    rightFoot,
+    arenaMarker,
+    groundShadow,
+    weaponTrail,
+    accentLight,
+    clothPieces,
+    mixer,
+    actions,
+    activeAction: null,
+    activeClip: null,
+    lastAttackRef: null,
+    wasHurt: false,
+    wasBlocking: false,
+    wasThreatened: false,
+    wasAirborne: false,
+    wasKo: false,
+    flashMaterials: collectFlashMaterials(poseRoot),
+    lastHurtFlash: 0,
+    usingClips: Boolean(mixer && Object.keys(actions).length),
+    assetBacked: true,
+    motion,
+  };
+
+  if (fighter.usingClips) {
+    playFighterClip(fighter, "idle", { restart: true, fade: 0 });
+  }
+
+  return fighter;
+}
+
+function swapPlayerFighter(player, fighter) {
+  if (player.fighter?.root) {
+    if (player.fighter.mixer) {
+      player.fighter.mixer.stopAllAction();
+    }
+    arenaRoot.remove(player.fighter.root);
+    disposeObjectTree(player.fighter.root);
+  }
+  player.fighter = fighter;
+  fighter.root.position.set(player.x, GAME.groundY + player.y, player.z);
+  arenaRoot.add(fighter.root);
+}
+
+async function loadTextureAsset(url, { repeat = null, srgb = true } = {}) {
+  const texture = await textureLoader.loadAsync(url);
+  if (repeat) {
+    configureRepeatTexture(texture, repeat[0], repeat[1], { srgb });
+  } else if (srgb) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+  }
+  return texture;
+}
+
+function buildImperialBoxFromAsset() {
+  const template = sceneAssets.imperialBoxTemplate?.scene;
+  if (!template) {
+    return buildImperialBox();
+  }
+
+  const group = template.clone(true);
+  group.position.set(0, 0.55, -19.4);
+  // dedicated fine-repeat stone for the box so large faces don't stretch
+  // texture features into blob shapes
+  let boxStone = null;
+  if (sceneAssets.textures.stone) {
+    boxStone = sceneAssets.textures.stone.clone();
+    boxStone.repeat.set(5, 2.5);
+    boxStone.needsUpdate = true;
+  }
+  group.traverse((child) => {
+    if (!child.isMesh) {
+      return;
+    }
+    configureLoadedMesh(child);
+    if (child.material?.name?.includes("mat_stone") && boxStone) {
+      child.material.map = boxStone;
+      child.material.normalMap = sceneAssets.textures.stoneNormal ?? null;
+      if (child.material.normalScale) {
+        child.material.normalScale.set(0.5, 0.5);
+      }
+      child.material.needsUpdate = true;
+    }
+    // plain deep crimson canvas — patterned maps at this scale read as
+    // stains rather than weave
+    if (child.material?.name?.includes("mat_royal_cloth") || child.material?.name?.includes("royal")) {
+      child.material.color.setHex(0x6e211a);
+      child.material.roughness = 0.95;
+      if ("emissive" in child.material) {
+        child.material.emissive = new THREE.Color(0x2a0806);
+        child.material.emissiveIntensity = 0.5;
+      }
+      child.material.needsUpdate = true;
+    }
+    const matName = child.material?.name ?? "";
+    if (matName.includes("mat_gold") || matName.includes("gold") || matName.includes("emblem")) {
+      child.material.color.setHex(0xb98a3c);
+      child.material.roughness = 0.42;
+      if ("metalness" in child.material) {
+        child.material.metalness = 0.72;
+      }
+      if ("emissive" in child.material) {
+        child.material.emissive = new THREE.Color(0x6a4a14);
+        child.material.emissiveIntensity = 0.45;
+      }
+      child.material.needsUpdate = true;
+    }
+  });
+
+  const recessBackPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.8, 3.2),
+    new THREE.MeshBasicMaterial({ color: 0x160d08 }),
+  );
+  recessBackPlane.position.set(0, 5.35, -1.75);
+  group.add(recessBackPlane);
+
+  const interiorGlowTex = createRadialTexture({
+    innerColor: "rgba(255, 184, 102, 0.9)",
+    outerColor: "rgba(255, 184, 102, 0)",
+    innerStop: 0.08,
+    outerStop: 1,
+  });
+  const interiorGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.8, 1.9),
+    new THREE.MeshBasicMaterial({
+      color: 0xffb866,
+      map: interiorGlowTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    }),
+  );
+  interiorGlow.position.set(0, 5.35, -0.5);
+  group.add(interiorGlow);
+
+  const goldAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xb98a3c,
+    roughness: 0.42,
+    metalness: 0.72,
+    emissive: new THREE.Color(0x6a4a14),
+    emissiveIntensity: 0.45,
+  });
+  for (const side of [-1, 1]) {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.6, 0.08), goldAccentMat);
+    strip.position.set(side * 4.25, 5.2, 0.03);
+    group.add(strip);
+  }
+
+  const canopyFront = tagAnimatedCloth(namedNode(group, "canopyFront"), { phase: 0.7, amplitude: 0.1 });
+  const banner = tagAnimatedCloth(namedNode(group, "bannerLeft"), { phase: 0.28, amplitude: 0.07 });
+  tagAnimatedCloth(namedNode(group, "bannerRight"), { phase: 0.6, amplitude: 0.07 });
+  tagAnimatedCloth(namedNode(group, "sideDrapeLeft"), { phase: 0.45, amplitude: 0.08 });
+  tagAnimatedCloth(namedNode(group, "sideDrapeRight"), { phase: 0.92, amplitude: 0.08 });
+
+  // Framing braziers so the imperial box reads as the arena's focal point: two
+  // warm flames on gold stands flanking the loggia (placed in the box's own
+  // local frame, so orientation-safe). Static billboards — no per-frame cost.
+  const boxFlameTex = createRadialTexture({
+    innerColor: "rgba(255, 200, 120, 0.95)",
+    outerColor: "rgba(255, 110, 24, 0)",
+  });
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 3.4, 10), goldAccentMat);
+    post.position.set(side * 5.5, 1.6, 2.1);
+    post.castShadow = true;
+    group.add(post);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.14, 0.3, 12), goldAccentMat);
+    cup.position.set(side * 5.5, 3.35, 2.1);
+    group.add(cup);
+    const flame = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.0, 1.7),
+      new THREE.MeshBasicMaterial({
+        map: boxFlameTex,
+        color: 0xffc074,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      }),
+    );
+    flame.position.set(side * 5.5, 3.95, 2.1);
+    group.add(flame);
+  }
+
+  arenaRoot.add(group);
+  return { canopyFront, banner, group };
+}
+
+function clearHeroGates(gates) {
+  for (const gate of gates) {
+    arenaRoot.remove(gate);
+    disposeObjectTree(gate);
+  }
+  gates.length = 0;
+}
+
+function buildHeroGates() {
+  const gates = [];
+  const template = sceneAssets.arenaGateTemplate?.scene;
+  if (!template) {
+    return gates;
+  }
+
+  // Prune any gate-ember flames from a previous call before adding new ones.
+  if (typeof braziers !== "undefined") {
+    for (let fi = braziers.flames.length - 1; fi >= 0; fi -= 1) {
+      if (braziers.flames[fi].userData.isGateFlame) {
+        braziers.flames.splice(fi, 1);
+      }
+    }
+  }
+
+  const gateTorchFlameGeo = new THREE.PlaneGeometry(0.72, 1.25);
+  const gateTorchFlameMat = new THREE.MeshBasicMaterial({
+    color: 0xffa64d,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  const gateGlowTex = createRadialTexture({
+    innerColor: "rgba(255, 154, 64, 0.9)",
+    outerColor: "rgba(255, 154, 64, 0)",
+    innerStop: 0.08,
+    outerStop: 1,
+  });
+  const gateGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xff9a40,
+    map: gateGlowTex,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+
+  // Gate placement — angles chosen so all three fall outside the front clear
+  // lane (|angle − π/2|_wrapped > 0.59π).  Previous values 0.72π, −0.72π, π
+  // all had |delta| ≤ 0.5π and clustered on the negative-X side.
+  //   −0.2π → right-rear  x ≈ +15.2  z ≈ −8.0   |delta| = 0.7π ✓
+  //   −0.8π → left-rear   x ≈ −15.2  z ≈ −8.0   |delta| ≈ 0.8π ✓  (via atan2)
+  //   −0.5π → rear-center x =   0.0  z = −13.6   |delta| = π   ✓
+  const placements = [
+    { angle: -Math.PI * 0.2, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
+    { angle: -Math.PI * 0.8, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
+    { angle: -Math.PI * 0.5, radiusX: 18.2, radiusZ: 12.8, y: 2.36, scale: 1.08 },
+  ];
+
+  for (const placement of placements) {
+    const gate = template.clone(true);
+    const anchor = ellipsePoint(placement.radiusX, placement.radiusZ, placement.angle, placement.y);
+    gate.position.copy(anchor);
+    gate.rotation.y = inwardYaw(anchor);
+    gate.scale.setScalar(placement.scale);
+    gate.traverse((child) => {
+      if (!child.isMesh) {
+        return;
+      }
+      configureLoadedMesh(child);
+      if (child.material?.name?.includes("mat_gate_stone") && sceneAssets.textures.stone) {
+        child.material.map = sceneAssets.textures.stone;
+        child.material.bumpMap = sceneAssets.textures.stoneBump ?? sceneAssets.textures.stone;
+        child.material.bumpScale = 0.12;
+        child.material.needsUpdate = true;
+      }
+      if (child.material?.name?.includes("mat_gate_cloth")) {
+        tagAnimatedCloth(child, { phase: placement.angle, amplitude: 0.06 });
+      }
+    });
+    // Gate torch dressing: 2 flame billboards flanking the arch + 1 warm glow disc.
+    for (let torchSide = -1; torchSide <= 1; torchSide += 2) {
+      const gateEmberFlame = new THREE.Mesh(gateTorchFlameGeo, gateTorchFlameMat.clone());
+      gateEmberFlame.name = "gateEmberFlame";
+      gateEmberFlame.position.set(torchSide * 1.5, 1.0, 0);
+      gateEmberFlame.userData.phase = placement.angle * 1.7 + torchSide * 1.4;
+      gateEmberFlame.userData.isGateFlame = true;
+      gate.add(gateEmberFlame);
+      if (typeof braziers !== "undefined") {
+        braziers.flames.push(gateEmberFlame);
+      }
+    }
+    const gateEmberGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 2.4),
+      gateGlowMat.clone(),
+    );
+    gateEmberGlow.name = "gateEmberGlow";
+    gateEmberGlow.position.set(0, 2.6, -0.4);
+    gate.add(gateEmberGlow);
+
+    gates.push(gate);
+    arenaRoot.add(gate);
+  }
+
+  return gates;
+}
+
+async function enhanceVisualsWithAssets(players, sceneObjects) {
+  try {
+    if (preloadedAssetManifest) {
+      sceneAssets.manifest = preloadedAssetManifest;
+    } else {
+      const manifestResponse = await fetch(ASSET_MANIFEST_URL, { cache: "no-cache" });
+      if (!manifestResponse.ok) {
+        throw new Error(`Manifest ${manifestResponse.status}`);
+      }
+      sceneAssets.manifest = await manifestResponse.json();
+    }
+    const presetName = REQUESTED_QUALITY_PRESET || sceneAssets.manifest.defaultQualityPreset || "balanced";
+    const manifestPreset = sceneAssets.manifest.qualityPresets?.[presetName];
+    if (manifestPreset && typeof manifestPreset === "object") {
+      updateQualityPreset(manifestPreset);
+      // Late-resolved preset may enable GTAO (e.g. cinematic); ensure the pass
+      // is inserted at the correct composer position even though setupPostProcessing
+      // already ran with the earlier (balanced/default) sceneQuality snapshot.
+      if (sceneQuality.gtao) {
+        ensureGtaoPass();
+      }
+    }
+
+    const proceduralKeys = new Set(["sand", "stone", "metal"]);
+    const textureEntries = Object.entries(sceneAssets.manifest.textures ?? {}).filter(
+      ([key]) => !proceduralKeys.has(key),
+    );
+    const loadedTextures = await Promise.all(
+      textureEntries.map(async ([key, url]) => {
+        const repeat = key === "cloth" ? [4, 4] : null;
+        const texture = await loadTextureAsset(url, { repeat, srgb: true });
+        return [key, texture];
+      }),
+    );
+    sceneAssets.textures = Object.fromEntries(loadedTextures);
+    sceneAssets.textures.sand = proceduralTextures.arenaSand;
+    sceneAssets.textures.stone = proceduralTextures.propStone;
+    sceneAssets.textures.stoneBump = proceduralTextures.propStoneBump;
+    sceneAssets.textures.stoneNormal = proceduralTextures.propStoneNormal;
+    sceneAssets.textures.metal = proceduralTextures.metal;
+    sceneAssets.textures.metalBump = proceduralTextures.metalBump;
+    sceneAssets.textures.metalNormal = proceduralTextures.metalNormal;
+    sceneAssets.textures.metalRough = proceduralTextures.metalRough;
+
+    const [fighterTemplate, imperialBoxTemplate, arenaGateTemplate] = await Promise.all([
+      gltfLoader.loadAsync(sceneAssets.manifest.fighters.base),
+      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.imperialBox),
+      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.arenaGate),
+    ]);
+    sceneAssets.fighterTemplate = fighterTemplate;
+    sceneAssets.imperialBoxTemplate = imperialBoxTemplate;
+    sceneAssets.arenaGateTemplate = arenaGateTemplate;
+
+    const upgradedFighters = [
+      createAssetBackedFighter({
+        accentColor: 0xa72b23,
+        armorColor: 0xd8d1bf,
+        side: 1,
+        shieldType: "round",
+      }),
+      createAssetBackedFighter({
+        accentColor: 0x3e6a9e,
+        armorColor: 0xc4d5e4,
+        side: -1,
+        shieldType: "rect",
+      }),
+    ];
+    swapPlayerFighter(players[0], upgradedFighters[0]);
+    swapPlayerFighter(players[1], upgradedFighters[1]);
+
+    arenaRoot.remove(sceneObjects.imperialBox.group);
+    disposeObjectTree(sceneObjects.imperialBox.group);
+    sceneObjects.imperialBox = buildImperialBoxFromAsset();
+    imperialBox = sceneObjects.imperialBox;
+
+    clearHeroGates(sceneObjects.heroGates);
+    sceneObjects.heroGates = buildHeroGates();
+
+    if (sceneObjects.crowdPack?.farCrowd?.material && sceneAssets.textures.crowdCard) {
+      sceneObjects.crowdPack.farCrowd.material.map = sceneAssets.textures.crowdCard;
+      sceneObjects.crowdPack.farCrowd.material.needsUpdate = true;
+    }
+    return true;
+  } catch (error) {
+    console.warn("Visual asset upgrade failed, using procedural fallback.", error);
+    return false;
+  }
+}
+
+function createPlayer({
+  id,
+  label,
+  fighter,
+  x,
+  z,
+  controller,
+  facing,
+  accentColor,
+}) {
+  fighter.root.position.set(x, GAME.groundY, z);
+  arenaRoot.add(fighter.root);
+
+  return {
+    id,
+    label,
+    fighter,
+    controller,
+    x,
+    z,
+    y: 0,
+    velocityX: 0,
+    velocityY: 0,
+    impulseX: 0,
+    moveInput: 0,
+    facing,
+    health: GAME.maxHealth,
+    hurtTimer: 0,
+    invuln: 0,
+    attack: null,
+    recoverTimer: 0,
+    stepTime: 0,
+    footDustTimer: 0,
+    footprintTimer: 0,
+    footprintSide: id === "p1" ? -1 : 1,
+    wasGrounded: true,
+    landImpact: 0,
+    contactTimer: 0,
+    contactDirection: 0,
+    contactPenetration: 0,
+    contactImpulse: 0,
+    contactPuffCooldown: 0,
+    blockTimer: 0,
+    blockDirection: 0,
+    lastTacticAt: -Infinity,
+    reactionTimer: 0,
+    reactionDuration: 0.001,
+    reactionStrength: 0,
+    reactionDirection: 0,
+    reactionType: "none",
+    attackCooldown: 0,
+    ko: false,
+    accentColor,
+    ai: {
+      nextDecisionAt: 0,
+      pending: false,
+      moveAction: "idle",
+      moveUntil: 0,
+      lastAction: "idle",
+      liveDegraded: false,
+      lastSource: TEST_MODE ? "scripted" : controller?.configured ? "live" : "fallback",
+      lastIntent: "hold_range",
+      predictedOpponentAction: "idle",
+      predictionConfidence: 0.5,
+      targetRange: GAME.preferredSpacing,
+      publicNote: "Awaiting the first tactical read.",
+      readCorrect: 0,
+      readTotal: 0,
+      readEpoch: 0,
+      scoredReadEpoch: -1,
+      lastReadOutcome: "pending",
+      lastNote: TEST_MODE
+        ? "Opening book armed"
+        : controller?.configured
+          ? "Awaiting model action"
+          : "No API key. Local fallback is driving the fighter.",
+      lastLatencyMs: 0,
+      scriptedActions: readOpeningActions(id),
+      scriptedIndex: 0,
+    },
+  };
+}
+
+function resetPlayerState(player, x, facing) {
+  player.x = x;
+  player.z = -0.8;
+  player.y = 0;
+  player.velocityX = 0;
+  player.velocityY = 0;
+  player.impulseX = 0;
+  player.health = GAME.maxHealth;
+  player.ghostHealth = GAME.maxHealth;
+  player.hurtTimer = 0;
+  player.invuln = 0;
+  player.attack = null;
+  player.recoverTimer = 0;
+  player.stepTime = 0;
+  player.footDustTimer = 0;
+  player.footprintTimer = 0;
+  player.footprintSide = player.id === "p1" ? -1 : 1;
+  player.wasGrounded = true;
+  player.landImpact = 0;
+  player.contactTimer = 0;
+  player.contactDirection = 0;
+  player.contactPenetration = 0;
+  player.contactImpulse = 0;
+  player.contactPuffCooldown = 0;
+  player.blockTimer = 0;
+  player.blockDirection = 0;
+  player.lastTacticAt = -Infinity;
+  player.reactionTimer = 0;
+  player.reactionDuration = 0.001;
+  player.reactionStrength = 0;
+  player.reactionDirection = 0;
+  player.reactionType = "none";
+  player.attackCooldown = 0;
+  player.ko = false;
+  player.facing = facing;
+  player.moveInput = 0;
+  player.ai.nextDecisionAt = 0;
+  player.ai.pending = false;
+  player.ai.moveAction = "idle";
+  player.ai.moveUntil = 0;
+  player.ai.lastAction = "idle";
+  player.ai.lastSource = TEST_MODE ? "scripted" : player.controller?.configured ? "live" : "fallback";
+  player.ai.lastIntent = "hold_range";
+  player.ai.predictedOpponentAction = "idle";
+  player.ai.predictionConfidence = 0.5;
+  player.ai.targetRange = GAME.preferredSpacing;
+  player.ai.publicNote = "Awaiting the first tactical read.";
+  player.ai.readCorrect = 0;
+  player.ai.readTotal = 0;
+  player.ai.readEpoch = 0;
+  player.ai.scoredReadEpoch = -1;
+  player.ai.lastReadOutcome = "pending";
+  player.ai.lastNote = TEST_MODE
+    ? "Opening book armed"
+    : player.controller?.configured
+      ? "Awaiting model action"
+      : "No API key. Local fallback is driving the fighter.";
+  player.ai.lastLatencyMs = 0;
+  player.ai.scriptedIndex = 0;
+}
+
+function applyHealthUI(player, barEl, textEl, ghostEl = null) {
+  const ratio = clamp(player.health / GAME.maxHealth, 0, 1);
+  barEl.style.width = `${ratio * 100}%`;
+  barEl.classList.toggle("health-low", ratio <= 0.3 && ratio > 0);
+  const prevHp = Number.isFinite(player._hudHealth) ? player._hudHealth : player.health;
+  if (player.health < prevHp - 0.01) {
+    const track = barEl.parentElement;
+    if (track) {
+      track.classList.remove("health-hit");
+      void track.offsetWidth;
+      track.classList.add("health-hit");
+    }
+  }
+  player._hudHealth = player.health;
+  textEl.textContent = `${Math.round(player.health)} / ${GAME.maxHealth}`;
+
+  if (ghostEl) {
+    if (!Number.isFinite(player.ghostHealth)) {
+      player.ghostHealth = player.health;
+    }
+    if (player.health >= player.ghostHealth) {
+      player.ghostHealth = player.health;
+    } else {
+      const gap = player.ghostHealth - player.health;
+      player.ghostHealth = Math.max(player.health, player.ghostHealth - Math.max(7, gap * 2.2) / 60);
+    }
+    ghostEl.style.width = `${clamp(player.ghostHealth / GAME.maxHealth, 0, 1) * 100}%`;
+  }
+}
+
+let winnerOverlayTimer = 0;
+
+function showWinnerOverlay(winner) {
+  if (!winnerOverlayEl) {
+    return;
+  }
+  if (winnerTitleEl) {
+    winnerTitleEl.textContent = `${brandDisplayLabel(winner.controller)} Wins`;
+  }
+  if (winnerSubEl) {
+    winnerSubEl.textContent = matchReadScoreLine(winner);
+  }
+  winnerOverlayEl.dataset.side = winner.id;
+  window.clearTimeout(winnerOverlayTimer);
+  winnerOverlayTimer = window.setTimeout(() => {
+    if (matchState.isOver) {
+      winnerOverlayEl.classList.add("visible");
+    }
+  }, 850);
+}
+
+function hideWinnerOverlay() {
+  window.clearTimeout(winnerOverlayTimer);
+  winnerOverlayEl?.classList.remove("visible");
+}
+
+function matchReadScoreLine(winner) {
+  const loser = players.find((player) => player.id !== winner.id);
+  if (!loser || ((winner.ai.readTotal ?? 0) <= 0 && (loser.ai.readTotal ?? 0) <= 0)) {
+    return `${winner.controller?.model ?? winner.label} takes the Colosseum`;
+  }
+
+  return `Read accuracy ${readAccuracyLabel(winner)} vs ${readAccuracyLabel(loser)} • ${winner.controller?.model ?? winner.label}`;
+}
+
+function flashFightBanner(text) {
+  if (!fightFlashEl) {
+    return;
+  }
+  fightFlashEl.textContent = text;
+  fightFlashEl.classList.remove("visible");
+  void fightFlashEl.offsetWidth;
+  fightFlashEl.classList.add("visible");
+}
+
+function startAttack(player, type, nowMs = performance.now()) {
+  const attackType = ATTACKS[type] ? type : "punch";
+  const definition = ATTACKS[attackType];
+  player.ai.lastAction = attackType;
+  player.ai.lastSource = "combat";
+  player.ai.lastNote = "Combat read: sword strike";
+  player.ai.lastLatencyMs = 0;
+  pushDecisionFeed(player, attackType, { source: "combat" });
+  player.attack = {
+    type: attackType,
+    // visual variety only: same timings, but ~45% of strikes play as an
+    // overhead slash instead of a thrust
+    flavor: Math.random() < 0.45 ? "slash" : "thrust",
+    elapsed: 0,
+    hasHit: false,
+    whiffNoted: false,
+    windupImpulseApplied: false,
+    extensionImpulseApplied: false,
+    ...definition,
+  };
+  player.recoverTimer = 0;
+  player.blockTimer = 0;
+  player.moveInput = 0;
+  player.ai.moveAction = "idle";
+  player.ai.moveUntil = nowMs;
+  player.lastTacticAt = nowMs;
+  matchState.lastExchangeAt = nowMs;
+  player.attackCooldown = definition.duration + definition.recovery;
+}
+
+function normalizeAiAction(action) {
+  if (action === "attack" || action === "punch" || action === "strike") {
+    return "punch";
+  }
+  return AI_ACTIONS.includes(action) ? action : "idle";
+}
+
+function moveDirectionForAction(action) {
+  return action === "right" ? 1 : action === "left" ? -1 : 0;
+}
+
+function actionForDirection(direction) {
+  return direction > 0 ? "right" : direction < 0 ? "left" : "idle";
+}
+
+function duelBeatIndex(nowMs) {
+  return Math.floor(nowMs / GAME.duelBeatMs);
+}
+
+function hasDuelInitiative(player, nowMs) {
+  return (duelBeatIndex(nowMs) + (player.id === "p1" ? 0 : 1)) % 2 === 0;
+}
+
+function shouldCommitDefense(player, nowMs) {
+  return (duelBeatIndex(nowMs) + (player.id === "p1" ? 1 : 0)) % 5 === 0;
+}
+
+function chooseRangeAttack(player, distance, nowMs) {
+  return "punch";
+}
+
+function directionTowardOpponent(player, opponent) {
+  return opponent.x >= player.x ? "right" : "left";
+}
+
+function attackRangeForAction(action) {
+  return action === "attack" || action === "punch" ? ATTACKS.punch.range : 0;
+}
+
+function isAttackAction(action) {
+  return action === "attack" || action === "punch";
+}
+
+function canStartRequestedAttack(player, opponent, action) {
+  if (!isAttackAction(action) || !canAttackNow(player)) {
+    return false;
+  }
+  return Math.abs(opponent.x - player.x) <= attackRangeForAction(action) + 0.08;
+}
+
+function startBlock(player, direction, nowMs = performance.now(), note = "Guard raised", force = false, logDecision = true) {
+  if (!force && nowMs - player.lastTacticAt < GAME.tacticCooldownMs * 0.48) {
+    return;
+  }
+  player.lastTacticAt = nowMs;
+  if (logDecision) {
+    player.ai.lastAction = "block";
+    player.ai.lastSource = "combat";
+    player.ai.lastLatencyMs = 0;
+    pushDecisionFeed(player, "block", { source: "combat" });
+  }
+  player.ai.lastNote = note;
+  player.blockTimer = Math.max(player.blockTimer, GAME.blockVisualTime);
+  player.blockDirection = direction;
+  player.impulseX += direction * 0.16;
+  player.ai.moveAction = "idle";
+  player.moveInput = 0;
+  player.ai.lastNote = note;
+}
+
+function applyDuelAwareness(player, opponent, nowMs) {
+  if (matchState.isOver || player.ko) {
+    player.moveInput = 0;
+    return;
+  }
+
+  const gap = opponent.x - player.x;
+  const distance = Math.abs(gap);
+  const directionToOpponent = gap >= 0 ? 1 : -1;
+  const moveDirection = Math.sign(player.moveInput || 0);
+  const movingToward = moveDirection !== 0 && moveDirection === directionToOpponent;
+  const opponentMovingToward =
+    Math.abs(opponent.velocityX) > 0.35 && Math.sign(opponent.velocityX) === -directionToOpponent;
+  const recentExchange = nowMs - matchState.lastExchangeAt < 780;
+  const guardFloor = player.blockTimer > 0 || opponent.blockTimer > 0 ? GAME.guardSpacing : GAME.minSpacing;
+  const inStrikeBand = distance <= ATTACKS.punch.range && distance >= GAME.minSpacing - 0.18;
+  const inBodyCrowd = distance < guardFloor + 0.18;
+  const threatenedByActiveAttack =
+    opponent.attack &&
+    opponent.attack.elapsed >= opponent.attack.windupEnd * 0.28 &&
+    opponent.attack.elapsed <= opponent.attack.hitEnd + 0.08 &&
+    inAttackRange(opponent, player, opponent.attack);
+
+  if (threatenedByActiveAttack && !player.attack && player.hurtTimer <= 0) {
+    player.moveInput = 0;
+    startBlock(player, opponent.facing, nowMs, "Reading attack: shield up", true);
+    return;
+  }
+
+  if (inBodyCrowd && !player.attack) {
+    player.moveInput = 0;
+    if (opponent.attack || opponentMovingToward) {
+      startBlock(player, opponent.facing, nowMs, "Close guard: shield up", false);
+    } else if (inStrikeBand && canAttackNow(player) && hasDuelInitiative(player, nowMs)) {
+      startAttack(player, chooseRangeAttack(player, distance, nowMs), nowMs);
+      player.ai.lastNote = "Close guard: counter strike";
+    } else {
+      player.ai.lastNote = "Close guard: holding ground";
+    }
+    return;
+  }
+
+  if (recentExchange && !player.attack && player.hurtTimer <= 0 && distance < GAME.resetSpacing) {
+    const shouldReset =
+      player.blockTimer > 0 ||
+      opponent.blockTimer > 0 ||
+      player.recoverTimer > 0 ||
+      opponent.recoverTimer > 0 ||
+      player.ai.lastAction === "block" ||
+      opponent.ai.lastAction === "block";
+    if (shouldReset && nowMs - player.lastTacticAt > GAME.tacticCooldownMs * 0.68) {
+      player.ai.moveAction = "idle";
+      player.ai.moveUntil = nowMs;
+      player.moveInput = 0;
+      startBlock(player, opponent.facing, nowMs, "Resetting guard: shield up", false);
+      return;
+    }
+  }
+
+  if (movingToward && distance <= GAME.preferredSpacing + 0.28) {
+    player.ai.moveAction = "idle";
+    player.ai.moveUntil = nowMs;
+    player.moveInput = 0;
+    if (inStrikeBand && canAttackNow(player) && hasDuelInitiative(player, nowMs)) {
+      startAttack(player, chooseRangeAttack(player, distance, nowMs), nowMs);
+      player.ai.lastNote = "Spacing guard: strike instead of crowding";
+    } else {
+      player.ai.lastNote = "Spacing guard: hold range";
+    }
+    return;
+  }
+
+  if (inStrikeBand && canAttackNow(player) && !opponent.hurtTimer) {
+    const shouldCounter =
+      opponent.attack ||
+      opponentMovingToward ||
+      player.ai.lastAction === "idle" ||
+      Math.abs(player.moveInput) <= 0.02;
+    if (shouldCounter && hasDuelInitiative(player, nowMs)) {
+      player.moveInput = 0;
+      player.ai.moveAction = "idle";
+      player.ai.moveUntil = nowMs;
+      startAttack(player, chooseRangeAttack(player, distance, nowMs), nowMs);
+      player.ai.lastNote = opponent.attack ? "Countering attack" : "Holding range and striking";
+    } else if (Math.abs(player.moveInput) <= 0.02 && distance <= GAME.preferredSpacing + 0.1) {
+      player.ai.lastNote = "Guarding the exchange";
+    }
+  }
+}
+
+function buildAiState(player, opponent, elapsed) {
+  const signedDistance = roundNumber(opponent.x - player.x);
+
+  return {
+    timeSeconds: roundNumber(elapsed),
+    arena: {
+      minX: GAME.minX,
+      maxX: GAME.maxX,
+      minSpacing: GAME.minSpacing,
+    },
+    self: {
+      x: roundNumber(player.x),
+      y: roundNumber(player.y),
+      velocityX: roundNumber(player.velocityX),
+      health: roundNumber(player.health),
+      grounded: player.y <= 0.001,
+      facing: player.facing === 1 ? "right" : "left",
+      canAttack: canAttackNow(player),
+      canBlock: player.y <= 0.001 && !player.ko && !player.attack && player.hurtTimer <= 0.05,
+      attackCooldown: roundNumber(player.attackCooldown),
+      attacking: player.attack?.type ?? null,
+      attackProgress: player.attack ? roundNumber(player.attack.elapsed / player.attack.duration, 2) : 0,
+      hurt: player.hurtTimer > 0,
+      blocking: player.blockTimer > 0,
+      recovering: player.recoverTimer > 0,
+      tooClose: Math.abs(signedDistance) < GAME.minSpacing + 0.18,
+      lastAction: player.ai.lastAction,
+      consecutiveBlocks: player.ai.consecutiveBlocks ?? 0,
+    },
+    opponent: {
+      x: roundNumber(opponent.x),
+      y: roundNumber(opponent.y),
+      velocityX: roundNumber(opponent.velocityX),
+      health: roundNumber(opponent.health),
+      grounded: opponent.y <= 0.001,
+      facing: opponent.facing === 1 ? "right" : "left",
+      attacking: opponent.attack?.type ?? null,
+      attackProgress: opponent.attack ? roundNumber(opponent.attack.elapsed / opponent.attack.duration, 2) : 0,
+      hurt: opponent.hurtTimer > 0,
+      blocking: opponent.blockTimer > 0,
+      lastAction: opponent.ai.lastAction,
+    },
+    distance: {
+      signed: signedDistance,
+      horizontal: roundNumber(Math.abs(signedDistance)),
+    },
+    attacks: {
+      attackRange: ATTACKS.punch.range,
+      shieldBlockPreventsDamage: true,
+      idealSpacing: GAME.preferredSpacing,
+    },
+    allowedActions: AI_ACTIONS,
+  };
+}
+
+function scoreOpponentRead(actor, observedAction) {
+  const reader = actor.id === "p1" ? players[1] : players[0];
+  if (!reader?.ai || (reader.ai.readEpoch ?? 0) <= 0 || reader.ai.scoredReadEpoch === reader.ai.readEpoch) {
+    return;
+  }
+
+  const expected = canonicalReadAction(reader.ai.predictedOpponentAction);
+  const observed = canonicalReadAction(observedAction);
+  const correct = expected === observed;
+  reader.ai.readTotal = (reader.ai.readTotal ?? 0) + 1;
+  reader.ai.readCorrect = (reader.ai.readCorrect ?? 0) + (correct ? 1 : 0);
+  reader.ai.scoredReadEpoch = reader.ai.readEpoch;
+  reader.ai.lastReadOutcome = correct ? "correct" : "miss";
+  pushReadOutcomeFeed(reader, observed, correct);
+}
+
+function commitAiAction(player, action, result, nowMs) {
+  const nextAction = normalizeAiAction(action);
+  scoreOpponentRead(player, nextAction);
+  player.ai.consecutiveBlocks = nextAction === "block" ? (player.ai.consecutiveBlocks ?? 0) + 1 : 0;
+  player.ai.lastAction = nextAction;
+  player.ai.lastSource = result.source ?? "fallback";
+  player.ai.lastIntent = result.intent ?? (nextAction === "block" ? "defend" : isAttackAction(nextAction) ? "pressure" : "hold_range");
+  player.ai.predictedOpponentAction = normalizeAiAction(result.predictedOpponentAction ?? "idle");
+  player.ai.predictionConfidence = clamp(Number(result.predictionConfidence ?? 0.5), 0, 1);
+  player.ai.targetRange = Number.isFinite(Number(result.targetRange)) ? Number(result.targetRange) : GAME.preferredSpacing;
+  player.ai.publicNote = result.publicNote ?? result.note ?? "Decision received";
+  player.ai.readEpoch = (player.ai.readEpoch ?? 0) + 1;
+  player.ai.scoredReadEpoch = -1;
+  player.ai.lastReadOutcome = "pending";
+  player.ai.lastNote = result.note ?? "Decision received";
+  player.ai.lastLatencyMs = Number.isFinite(result.latencyMs) ? result.latencyMs : 0;
+  if (!TEST_MODE && player.controller?.configured && result.source !== "scripted") {
+    player.ai.liveDegraded = result.source !== "live";
+  }
+  pushDecisionFeed(player, nextAction, result);
+
+  if (nextAction === "left" || nextAction === "right") {
+    player.ai.moveAction = nextAction;
+    player.ai.moveUntil = nowMs + AI_MOVE_HOLD_MS;
+  } else {
+    player.ai.moveAction = "idle";
+    player.ai.moveUntil = nowMs;
+  }
+
+  if (nextAction === "block") {
+    const opponent = player.id === "p1" ? players[1] : players[0];
+    startBlock(player, opponent.facing, nowMs, result.note ?? "Model chose block", true, false);
+  } else if (isAttackAction(nextAction)) {
+    const opponent = player.id === "p1" ? players[1] : players[0];
+    const distance = Math.abs(opponent.x - player.x);
+    if (canStartRequestedAttack(player, opponent, nextAction)) {
+      startAttack(player, nextAction, nowMs);
+    } else if (canAttackNow(player)) {
+      const toward = directionTowardOpponent(player, opponent);
+      player.ai.moveAction = toward;
+      player.ai.moveUntil = nowMs + Math.max(AI_MOVE_HOLD_MS, 760);
+      player.ai.lastNote = `${result.note ?? "Decision received"} • closing before ${nextAction}`;
+      player.moveInput = toward === "right" ? 1 : -1;
+      player.attackCooldown = Math.max(player.attackCooldown, 0.16);
+      if (distance <= GAME.preferredSpacing + 0.24) {
+        startAttack(player, chooseRangeAttack(player, distance, nowMs), nowMs);
+      }
+    }
+  }
+}
+
+function hasRemainingOpeningMoves(player) {
+  return TEST_MODE && player.ai.scriptedIndex < player.ai.scriptedActions.length;
+}
+
+function openingPhaseActive() {
+  return TEST_MODE && players.some((player) => hasRemainingOpeningMoves(player));
+}
+
+function totalOpeningMoves() {
+  return players.reduce((total, player) => total + player.ai.scriptedActions.length, 0);
+}
+
+function completedOpeningMoves() {
+  return players.reduce(
+    (total, player) => total + Math.min(player.ai.scriptedIndex, player.ai.scriptedActions.length),
+    0,
+  );
+}
+
+function nextOpeningAction(player) {
+  return player.ai.scriptedActions[player.ai.scriptedIndex] ?? null;
+}
+
+function consumeOpeningAction(player, nowMs) {
+  if (!hasRemainingOpeningMoves(player)) {
+    return false;
+  }
+
+  const moveNumber = player.ai.scriptedIndex + 1;
+  const moveTotal = player.ai.scriptedActions.length;
+  const action = player.ai.scriptedActions[player.ai.scriptedIndex];
+  player.ai.scriptedIndex += 1;
+
+  commitAiAction(
+    player,
+    action,
+    {
+      source: "scripted",
+      note:
+        moveNumber >= moveTotal
+          ? LIVE_MODE_READY
+            ? `Opening book complete • live AI takes over next`
+            : `Opening book complete • local fallback takes over next`
+          : `Opening book ${moveNumber}/${moveTotal}`,
+      latencyMs: 0,
+    },
+    nowMs,
+  );
+  player.ai.nextDecisionAt = nowMs + AI_INTERVAL_MS;
+  return true;
+}
+
+function buildOpeningStatus(player) {
+  if (!TEST_MODE) {
+    return "";
+  }
+
+  const total = player.ai.scriptedActions.length;
+  if (!total) {
+    return "Live AI only";
+  }
+
+  if (hasRemainingOpeningMoves(player)) {
+    const moveNumber = player.ai.scriptedIndex + 1;
+    return `Next scripted move ${moveNumber}/${total}: ${formatActionLabel(nextOpeningAction(player))}`;
+  }
+
+  return LIVE_MODE_READY ? "Opening book complete • live AI online" : "Opening book complete • local fallback online";
+}
+
+function renderOpeningMoves(listEl, player) {
+  if (!listEl) {
+    return;
+  }
+
+  const useCardTrack = listEl.classList.contains("move-track");
+  const sideClass = player.id === "p1" ? "left" : "right";
+  const activePhase = openingPhaseActive();
+  const renderKey = [
+    useCardTrack ? "cards" : "list",
+    sideClass,
+    activePhase ? "scripted" : "done",
+    player.ai.scriptedIndex,
+    player.ai.scriptedActions.join(","),
+  ].join("|");
+
+  if (listEl.dataset.renderKey === renderKey) {
+    return;
+  }
+  listEl.dataset.renderKey = renderKey;
+
+  if (!player.ai.scriptedActions.length) {
+    listEl.innerHTML = useCardTrack
+      ? `<span class="move-chip move-chip-${sideClass} move-chip-empty"><span class="move-chip-label">${LIVE_MODE_READY ? "Live AI only" : "Local fallback only"}</span></span>`
+      : `<span class="opening-move opening-move-empty">${LIVE_MODE_READY ? "Live AI only" : "Local fallback only"}</span>`;
+    return;
+  }
+
+  listEl.innerHTML = player.ai.scriptedActions
+    .map((action, index) => {
+      let state = "queued";
+      if (index < player.ai.scriptedIndex) {
+        state = "done";
+      } else if (activePhase && index === player.ai.scriptedIndex) {
+        state = "current";
+      }
+
+      if (useCardTrack) {
+        return `
+          <span class="move-chip move-chip-${sideClass} move-chip-${state}" data-state="${state}" data-action="${action}">
+            <span class="move-chip-index">${index + 1}</span>
+            <span class="move-chip-label">${formatActionLabel(action)}</span>
+          </span>
+        `;
+      }
+
+      return `
+        <span class="opening-move opening-move-${state}" data-state="${state}" data-action="${action}">
+          <span class="opening-move-index">${index + 1}</span>
+          <span class="opening-move-label">${formatActionLabel(action)}</span>
+        </span>
+      `;
+    })
+    .join("");
+}
+
+function updateOpeningBoard() {
+  if (!TEST_MODE) {
+    document.body.dataset.openingPhase = "live";
+    return;
+  }
+
+  const activePhase = openingPhaseActive();
+  const completed = completedOpeningMoves();
+  const total = totalOpeningMoves();
+  document.body.dataset.openingPhase = activePhase ? "scripted" : "live";
+
+  if (testModeBadgeEl) {
+    testModeBadgeEl.textContent = activePhase
+      ? "Test Mode • Scripted Opening"
+      : LIVE_MODE_READY
+        ? "Test Mode • Live AI"
+        : "Test Mode • Local Fallback";
+  }
+
+  if (openingSummaryEl) {
+    openingSummaryEl.textContent = activePhase
+      ? TEST_OPENING?.summary || "First 10 moves per gladiator are emulated locally before the next decision layer takes over."
+      : LIVE_MODE_READY
+        ? "Scripted opening complete. Live model-vs-model decisions are now controlling both gladiators."
+        : "Scripted opening complete. Missing-key fighters are now using local fallback decisions.";
+  }
+
+  if (openingProgressEl) {
+    openingProgressEl.textContent = `Opening book ${completed} / ${total} moves`;
+  }
+
+  if (p1OpeningStatusEl) {
+    p1OpeningStatusEl.textContent = buildOpeningStatus(players[0]);
+  }
+
+  if (p2OpeningStatusEl) {
+    p2OpeningStatusEl.textContent = buildOpeningStatus(players[1]);
+  }
+
+  renderOpeningMoves(p1OpeningListEl, players[0]);
+  renderOpeningMoves(p2OpeningListEl, players[1]);
+}
+
+function updateRoundNarrative() {
+  if (matchState.isOver) {
+    return;
+  }
+
+  if (openingPhaseActive()) {
+    roundBannerEl.textContent = "Opening Book";
+    roundSubtextEl.textContent =
+      "The first 10 moves for each gladiator are emulated locally so you can inspect the choreography before the next decision layer takes over.";
+    fxModeEl.textContent = "Scripted opener + text state + sparks";
+    return;
+  }
+
+  roundBannerEl.textContent = "Fight";
+  roundSubtextEl.textContent =
+    TEST_MODE && totalOpeningMoves() > 0
+      ? LIVE_MODE_READY
+        ? "Opening book complete. Both server-side models are now improvising from live text-state packets."
+        : "Opening book complete. API keys are missing, so local fallback decisions are driving the duel."
+      : LIVE_MODE_READY
+        ? "First gladiator to empty the opponent health wins. Both sides are driven by server-side LLM decisions."
+        : "No API keys detected. Local fallback is driving a full-speed recordable duel.";
+  fxModeEl.textContent =
+    matchState.spectacleLevel > 1.3
+      ? "Text state + dust + sparks +"
+      : LOCAL_FALLBACK_ACTIVE
+        ? "Local fallback + dust + sparks"
+        : "Text state + dust + sparks";
+}
+
+async function requestAiDecision(player, opponent, elapsed, nowMs) {
+  if (!player.controller || player.ai.pending || matchState.isOver || player.ko) {
+    return;
+  }
+
+  player.ai.pending = true;
+  player.ai.lastNote = "Thinking";
+
+  try {
+    const response = await fetch("/api/ai-action", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        provider: player.controller.provider,
+        fighterId: player.id,
+        state: buildAiState(player, opponent, elapsed),
+      }),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.error || "AI request failed");
+    }
+
+    commitAiAction(player, result.action, result, performance.now());
+  } catch (error) {
+    commitAiAction(
+      player,
+      "idle",
+      {
+        source: "fallback",
+        note: error instanceof Error ? error.message : "AI request failed",
+        latencyMs: 0,
+      },
+      performance.now(),
+    );
+  } finally {
+    const decisionFinishedAt = performance.now();
+    player.ai.pending = false;
+    player.ai.nextDecisionAt = decisionFinishedAt + AI_INTERVAL_MS;
+  }
+}
+
+async function reportCompletedMatch(winner, loser) {
+  if (!HISTORY_ENABLED || matchState.historySaved) {
+    return;
+  }
+
+  matchState.historySaved = true;
+  matchState.historySaveState = "saving";
+
+  const endedAtEpochMs = Date.now();
+  const durationSeconds = Math.max(0, (performance.now() - matchState.startedPerformanceMs) / 1000);
+
+  try {
+    const response = await fetch("/api/fight-report", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        winnerId: winner.id,
+        loserId: loser.id,
+        startedAtEpochMs: matchState.startedAtEpochMs,
+        endedAtEpochMs,
+        durationSeconds,
+        readStats: Object.fromEntries(
+          players.map((player) => [
+            player.id,
+            {
+              correct: player.ai.readCorrect ?? 0,
+              total: player.ai.readTotal ?? 0,
+              accuracy:
+                (player.ai.readTotal ?? 0) > 0
+                  ? roundNumber((player.ai.readCorrect ?? 0) / (player.ai.readTotal ?? 1), 3)
+                  : null,
+            },
+          ]),
+        ),
+      }),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.error || "Unable to save fight history");
+    }
+
+    matchState.historySaveState = "saved";
+  } catch (error) {
+    matchState.historySaved = false;
+    matchState.historySaveState = "error";
+    console.warn("Fight history save failed", error);
+  }
+}
+
+function updateCombo(ownerId, now) {
+  if (matchState.combo.owner === ownerId && matchState.combo.expiresAt > now) {
+    matchState.combo.count += 1;
+  } else {
+    matchState.combo.owner = ownerId;
+    matchState.combo.count = 1;
+  }
+  matchState.combo.expiresAt = now + 1.2;
+}
+
+function triggerImpact(position, strength, kind = "block", direction = 1, struckPlayer = null) {
+  matchState.impact.position.copy(position);
+  matchState.impact.strength = strength;
+  matchState.impact.kind = kind;
+  matchState.impact.direction = direction || 1;
+  matchState.impact.timeLeft = IMPACT_EFFECT_TIME;
+  matchState.crowdReaction.angle = Math.atan2(position.z, position.x);
+  matchState.crowdReaction.duration = kind === "body" ? 1.12 : 0.86;
+  matchState.crowdReaction.timeLeft = matchState.crowdReaction.duration;
+  matchState.crowdReaction.strength = strength * (kind === "body" ? 1 : 0.68);
+  matchState.crowdReaction.kind = kind;
+  matchState.director.hitStopTime = Math.max(matchState.director.hitStopTime, kind === "body" ? 0.065 : 0.042);
+  matchState.director.shakeDuration = kind === "body" ? 0.32 : 0.18;
+  matchState.director.shakeTime = matchState.director.shakeDuration;
+  matchState.director.shakeStrength = Math.max(
+    matchState.director.shakeStrength,
+    strength * (kind === "body" ? 0.18 : 0.055),
+  );
+  matchState.director.shakeDirection = direction || 1;
+  spawnImpactParticles(position, direction || 1, kind, strength);
+  if (struckPlayer) {
+    spawnGroundPuff(
+      groundPuffs,
+      struckPlayer.x - direction * 0.08,
+      struckPlayer.z - 0.24,
+      kind === "body" ? 0.66 : 0.44,
+    );
+    spawnSandMark(
+      sandMarks,
+      struckPlayer.x - direction * 0.18,
+      struckPlayer.z - 0.25,
+      struckPlayer.facing,
+      "impact",
+      kind === "body" ? 0.76 : 0.48,
+    );
+  }
+}
+
+function setReaction(player, { type, direction, strength, duration }) {
+  player.reactionType = type;
+  player.reactionDirection = direction;
+  player.reactionStrength = strength;
+  player.reactionDuration = Math.max(duration, 0.001);
+  player.reactionTimer = Math.max(player.reactionTimer, duration);
+}
+
+function attackReach(attacker, attack) {
+  const progress = clamp(attack.elapsed / attack.duration, 0, 1);
+  const activeStart = attack.hitStart / attack.duration;
+  const activeEnd = attack.hitEnd / attack.duration;
+  const strike = phasePulse(progress, Math.max(activeStart - 0.08, 0), activeStart + 0.04, activeEnd + 0.08);
+  const load = smoothstep(0, activeStart, progress);
+  const restingReach = 1.55;
+  const committedReach = attack.range + 0.2;
+  return mix(restingReach, committedReach, clamp(strike * 1.06 + load * 0.16, 0, 1));
+}
+
+function attackTargetX(attacker, defender, target) {
+  if (target === "shield") {
+    return defender.x - attacker.facing * 0.72;
+  }
+  return defender.x - attacker.facing * 0.08;
+}
+
+function impactContactPoint(attacker, defender, attack, target = "body") {
+  const frontOffset = target === "shield" ? 0.84 : 0.58;
+  const height = target === "shield" ? 1.64 : 1.58;
+  const zOffset = target === "shield" ? -0.36 : -0.3;
+  return new THREE.Vector3(
+    defender.x - attacker.facing * frontOffset,
+    height + defender.y * 0.2,
+    defender.z + zOffset,
+  );
+}
+
+function attackContact(attacker, defender, attack, target = "body") {
+  const gap = defender.x - attacker.x;
+  const sameDirection = Math.sign(gap || attacker.facing) === attacker.facing;
+  const vertical = Math.abs(defender.y - attacker.y);
+  if (!sameDirection || vertical > 1.25) {
+    return false;
+  }
+
+  const targetX = attackTargetX(attacker, defender, target);
+  const reachDistance = Math.abs(targetX - attacker.x);
+  const reach = attackReach(attacker, attack);
+  const contactRadius = target === "shield" ? 0.62 : 0.52;
+  const minimumReach = 1.36;
+  return reachDistance >= minimumReach && reachDistance <= reach + contactRadius;
+}
+
+function canBlockAttack(attacker, defender, attack) {
+  if (defender.ko || defender.y > 0.08) {
+    return false;
+  }
+  if (defender.attack) {
+    return false;
+  }
+  if (defender.blockTimer <= 0) {
+    return false;
+  }
+  if (defender.facing !== -attacker.facing) {
+    return false;
+  }
+  if (!attackContact(attacker, defender, attack, "shield")) {
+    return false;
+  }
+  return true;
+}
+
+function applyWhiffedAttack(attacker, defender, attack) {
+  attacker.recoverTimer = Math.max(attacker.recoverTimer, 0.16);
+  attacker.impulseX += attacker.facing * 0.14;
+  setReaction(attacker, {
+    type: "whiff",
+    direction: attacker.facing,
+    strength: 0.34,
+    duration: 0.22,
+  });
+  spawnGroundPuff(groundPuffs, attacker.x + attacker.facing * 0.6, attacker.z - 0.22, 0.58);
+  spawnSandMark(
+    sandMarks,
+    attacker.x + attacker.facing * 0.42,
+    attacker.z - 0.24,
+    attacker.facing,
+    "scuff",
+    0.62,
+  );
+  if (!defender.attack && defender.hurtTimer <= 0 && defender.blockTimer <= 0.04) {
+    defender.ai.nextDecisionAt = Math.min(defender.ai.nextDecisionAt, performance.now() + 140);
+    defender.ai.lastNote = "Opponent whiffed: counter window";
+  }
+  spawnDamagePopup(attacker.x + attacker.facing * 1.1, 3.4, attacker.z, "MISS", "#d8cfc2", 0.66);
+  duelStateEl.textContent = "Whiffed";
+}
+
+function applyBlockedHit(attacker, defender, attack) {
+  defender.blockTimer = Math.max(defender.blockTimer, GAME.blockVisualTime);
+  defender.blockDirection = attacker.facing;
+  defender.invuln = Math.max(defender.invuln, 0.16);
+  defender.impulseX += attacker.facing * 0.86;
+  attacker.impulseX -= attacker.facing * 0.46;
+  defender.velocityX += attacker.facing * 0.28;
+  attacker.velocityX -= attacker.facing * 0.22;
+  attacker.ai.moveAction = actionForDirection(-attacker.facing);
+  attacker.ai.moveUntil = Math.max(attacker.ai.moveUntil, performance.now() + 430);
+  attacker.moveInput = -attacker.facing * 0.78;
+  defender.ai.moveAction = "idle";
+  defender.ai.moveUntil = performance.now() + 180;
+  defender.attackCooldown = Math.min(defender.attackCooldown, 0.12);
+  defender.ai.nextDecisionAt = Math.min(defender.ai.nextDecisionAt, performance.now() + 120);
+  defender.ai.lastNote = "Blocked clean: riposte window";
+  attacker.recoverTimer = Math.max(attacker.recoverTimer, 0.24);
+  setReaction(defender, {
+    type: "block",
+    direction: attacker.facing,
+    strength: 0.76,
+    duration: 0.34,
+  });
+  setReaction(attacker, {
+    type: "blocked",
+    direction: -attacker.facing,
+    strength: 0.5,
+    duration: 0.26,
+  });
+  triggerImpact(
+    impactContactPoint(attacker, defender, attack, "shield"),
+    0.66,
+    "block",
+    attacker.facing,
+    defender,
+  );
+  spawnSandMark(sandMarks, defender.x - attacker.facing * 0.12, defender.z - 0.22, defender.facing, "scuff", 0.68);
+  spawnDamagePopup(defender.x, 3.3 + defender.y, defender.z, "BLOCKED", "#ffd87a", 0.7);
+  matchState.crowdSurge = Math.max(matchState.crowdSurge ?? 0, 0.8);
+  duelStateEl.textContent = "Blocked";
+}
+
+function applyHit(attacker, defender, attack) {
+  if (defender.invuln > 0 || defender.ko) {
+    return;
+  }
+
+  if (canBlockAttack(attacker, defender, attack)) {
+    applyBlockedHit(attacker, defender, attack);
+    return;
+  }
+
+  defender.health = clamp(defender.health - attack.damage, 0, GAME.maxHealth);
+  matchState.lastExchangeAt = performance.now();
+  matchState.crowdSurge = 1.5;
+  defender.hurtTimer = 0.44;
+  defender.invuln = 0.4;
+  defender.moveInput = 0;
+  defender.ai.moveAction = actionForDirection(attacker.facing);
+  defender.ai.moveUntil = performance.now() + 450;
+  defender.moveInput = attacker.facing * 0.68;
+  attacker.ai.moveAction = "idle";
+  attacker.ai.moveUntil = performance.now() + 260;
+  defender.impulseX += attacker.facing * 1.32;
+  attacker.impulseX += attacker.facing * 0.18;
+  defender.velocityX += attacker.facing * 0.64;
+  attacker.velocityX *= 0.22;
+  attacker.impulseX *= 0.72;
+  const hitGap = Math.abs(defender.x - attacker.x);
+  const desiredHitGap = GAME.minSpacing + 0.24;
+  if (hitGap < desiredHitGap) {
+    const correction = desiredHitGap - hitGap;
+    attacker.x = clamp(attacker.x - attacker.facing * correction * 0.12, GAME.minX, GAME.maxX);
+    defender.x = clamp(defender.x + attacker.facing * correction * 0.88, GAME.minX, GAME.maxX);
+  }
+  defender.contactTimer = Math.max(defender.contactTimer, GAME.contactVisualTime);
+  defender.contactDirection = attacker.facing;
+  defender.contactImpulse = Math.max(defender.contactImpulse, 3.65);
+  attacker.contactTimer = Math.max(attacker.contactTimer, GAME.contactVisualTime * 0.28);
+  attacker.contactDirection = -attacker.facing;
+  attacker.contactImpulse = Math.max(attacker.contactImpulse, 0.7);
+  setReaction(defender, {
+    type: attack.type,
+    direction: attacker.facing,
+    strength: 1.02,
+    duration: 0.42,
+  });
+  setReaction(attacker, {
+    type: "followThrough",
+    direction: attacker.facing,
+    strength: 0.28,
+    duration: 0.22,
+  });
+  defender.velocityY = Math.max(defender.velocityY, attack.launch);
+  triggerImpact(
+    impactContactPoint(attacker, defender, attack, "body"),
+    0.95,
+    "body",
+    attacker.facing,
+    defender,
+  );
+  spawnGroundPuff(groundPuffs, attacker.x, attacker.z - 0.18, 0.56);
+  spawnBloodGroundSplatter(sandMarks, defender.x, defender.z + 0.05, attacker.facing, 1.22);
+  spawnSandMark(sandMarks, defender.x - attacker.facing * 0.18, defender.z - 0.26, defender.facing, "impact", 0.96);
+  spawnSandMark(sandMarks, attacker.x + attacker.facing * 0.44, attacker.z - 0.18, attacker.facing, "scuff", 0.76);
+  updateCombo(attacker.id, clock.getElapsed());
+  spawnDamagePopup(defender.x, 3.4 + defender.y, defender.z, `-${attack.damage}`, "#ff5240", 0.85);
+  duelStateEl.textContent = attack.label;
+
+  if (defender.health <= 0) {
+    defender.ko = true;
+    matchState.isOver = true;
+    matchState.winner = attacker.label;
+    matchState.winnerId = attacker.id;
+    matchState.director.koTime = 1.9;
+    matchState.autoRestartAt = performance.now() + 5200;
+    roundBannerEl.textContent = `${attacker.label} Wins`;
+    roundSubtextEl.textContent = "Match over. A new duel will begin automatically.";
+    duelStateEl.textContent = "Knockout";
+    spawnDamagePopup(defender.x, 3.8 + defender.y, defender.z, "K.O.!", "#ffd24a", 1.15);
+    showWinnerOverlay(attacker);
+    void reportCompletedMatch(attacker, defender);
+  }
+}
+
+function facingFor(player, opponent) {
+  return player.x <= opponent.x ? 1 : -1;
+}
+
+function inAttackRange(attacker, defender, attack) {
+  return attackContact(attacker, defender, attack, "body");
+}
+
+function buildImpactEffectsUpdater(effects) {
+  return function updateImpact(dt) {
+    updateBurstParticles(effects.sparks, effects.sparkData, dt, {
+      gravity: 18,
+      drag: 2.6,
+      killY: 0.05,
+      bounce: 0.45,
+      onGroundHit: null,
+    });
+    updateBurstParticles(effects.blood, effects.bloodData, dt, {
+      gravity: 22,
+      drag: 1.55,
+      killY: 0.06,
+      onGroundHit: (x, z) => {
+        if (typeof sandMarks !== "undefined") {
+          spawnSandMark(
+            sandMarks,
+            x,
+            z,
+            matchState.impact.direction || (Math.random() > 0.5 ? 1 : -1),
+            "bloodDrop",
+            0.28 + Math.random() * 0.54,
+          );
+        }
+      },
+    });
+    updateBurstParticles(effects.grit, effects.gritData, dt, {
+      gravity: 30,
+      drag: 1.2,
+      killY: 0.07,
+      bounce: 0.34,
+      onGroundHit: (x, z) => {
+        if (Math.random() < 0.1 && typeof groundPuffs !== "undefined") {
+          spawnGroundPuff(groundPuffs, x, z, 0.28);
+        }
+      },
+    });
+
+    if (matchState.impact.timeLeft <= 0) {
+      effects.dustRing.material.opacity = 0;
+      effects.flash.material.opacity = 0;
+      effects.bodySplash.material.opacity = 0;
+      return;
+    }
+
+    matchState.impact.timeLeft = Math.max(0, matchState.impact.timeLeft - dt);
+    const normalized = matchState.impact.timeLeft / IMPACT_EFFECT_TIME;
+    const radius = (1 - normalized) * (1.4 + matchState.impact.strength * matchState.spectacleLevel);
+    const bodyImpact = matchState.impact.kind === "body";
+
+    effects.dustRing.material.color.setHex(bodyImpact ? 0x4d0b08 : 0xd5a46a);
+    effects.flash.material.color.setHex(bodyImpact ? 0x5e0606 : 0xffd79f);
+
+    effects.dustRing.position.x = matchState.impact.position.x;
+    effects.dustRing.position.z = matchState.impact.position.z;
+    effects.dustRing.scale.setScalar(1 + radius * 0.7);
+    effects.dustRing.material.opacity = (bodyImpact ? 0.16 : 0.24) * normalized;
+    effects.flash.position.set(
+      matchState.impact.position.x,
+      matchState.impact.position.y,
+      matchState.impact.position.z,
+    );
+    effects.flash.lookAt(camera.position);
+    effects.flash.material.opacity = (bodyImpact ? 0 : 0.46) * normalized * matchState.impact.strength;
+    effects.flash.scale.setScalar((bodyImpact ? 0.5 : 0.85) + radius * (bodyImpact ? 0.18 : 0.46));
+    effects.bodySplash.position.set(
+      matchState.impact.position.x + matchState.impact.direction * 0.62,
+      matchState.impact.position.y + 0.08,
+      matchState.impact.position.z + 0.24,
+    );
+    effects.bodySplash.lookAt(camera.position);
+    effects.bodySplash.rotation.z += Math.sin(clock.getElapsed() * 5) * 0.1;
+    effects.bodySplash.material.opacity = bodyImpact ? clamp(0.92 * normalized * matchState.impact.strength, 0, 1) : 0;
+    effects.bodySplash.scale.set(1.55 + radius * 0.38, 0.95 + radius * 0.18, 1);
+  };
+}
+
+function updateAssetDrivenFighter(player, opponent, dt, elapsed) {
+  const fighter = player.fighter;
+  if (!fighter.usingClips || !fighter.mixer) {
+    return false;
+  }
+
+  const grounded = player.y <= 0.001;
+  const threatened =
+    Boolean(opponent.attack) &&
+    !player.attack &&
+    !player.ko &&
+    inAttackRange(opponent, player, opponent.attack);
+
+  let clipName = "idle";
+  let restart = false;
+  let timeScale = 1;
+  let fade = 0.16;
+
+  if (player.ko) {
+    clipName = "ko";
+    restart = !fighter.wasKo;
+    timeScale = 0.92;
+    fade = 0.08;
+  } else if (matchState.isOver && matchState.winnerId === player.id) {
+    clipName = "victory";
+    timeScale = 1;
+    fade = 0.3;
+  } else if (player.blockTimer > 0.02) {
+    clipName = "block";
+    restart = !fighter.wasBlocking;
+    timeScale = 1.18;
+    fade = 0.05;
+  } else if (player.hurtTimer > 0.01) {
+    clipName = "hurt";
+    restart = !fighter.wasHurt;
+    timeScale = 1.12;
+    fade = 0.06;
+  } else if (player.attack?.type === "punch") {
+    clipName = player.attack.flavor === "slash" ? "slash" : "punch";
+    restart = fighter.lastAttackRef !== player.attack;
+    timeScale = 1.0;
+    fade = 0.05;
+  } else if (threatened) {
+    clipName = "block";
+    restart = !fighter.wasThreatened;
+    timeScale = 1;
+    fade = 0.08;
+  } else if (player.recoverTimer > 0.035) {
+    clipName = "recover";
+    restart = fighter.activeClip !== "recover";
+    timeScale = 0.94;
+    fade = 0.09;
+  } else if (Math.abs(player.velocityX) > 0.24 || Math.abs(player.moveInput) > 0.08) {
+    clipName = "locomotion";
+    const strideSpeed = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1.2);
+    timeScale = 0.76 + strideSpeed * 0.52 + Math.abs(Math.sin(elapsed * 0.8)) * 0.03;
+    fade = 0.18;
+  }
+
+  restoreFighterClipPose(fighter);
+  playFighterClip(fighter, clipName, { restart, timeScale, fade });
+  if (fighter.activeAction) {
+    if (clipName === "block" && player.blockTimer > 0.02 && fighter.activeAction.time >= 0.2) {
+      // Hold the braced pose: pin the time but keep a tiny timescale so the
+      // mixer keeps evaluating (a true zero stops property writes entirely).
+      fighter.activeAction.time = 0.2;
+      fighter.activeAction.setEffectiveTimeScale(0.0001);
+    } else {
+      fighter.activeAction.setEffectiveTimeScale(timeScale);
+    }
+  }
+  fighter.mixer.update(dt);
+  captureFighterClipPose(fighter);
+
+  fighter.lastAttackRef = player.attack ?? null;
+  fighter.wasHurt = player.hurtTimer > 0.01;
+  fighter.wasBlocking = player.blockTimer > 0.02;
+  fighter.wasThreatened = threatened;
+  fighter.wasAirborne = !grounded;
+  fighter.wasKo = player.ko;
+  return true;
+}
+
+function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
+  const fighter = player.fighter;
+  const motion = fighter.motion ?? (fighter.motion = createMotionState());
+  const motionRoot = fighter.motionRoot ?? fighter.root;
+  const poseRoot = fighter.poseRoot ?? motionRoot;
+  const grounded = player.y <= 0.001;
+  const velocityRatio = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1.25);
+  const moveMagnitude = Math.max(Math.abs(player.moveInput) * 0.55, velocityRatio);
+  const moveDelta = player.moveInput - motion.lastMoveInput;
+  const attackType = player.attack?.type ?? null;
+  const attackProgress = player.attack ? clamp(player.attack.elapsed / player.attack.duration, 0, 1) : 0;
+  const activeStart = player.attack ? player.attack.hitStart / player.attack.duration : 0.35;
+  const activeEnd = player.attack ? player.attack.hitEnd / player.attack.duration : 0.55;
+  const attackLoad = player.attack ? phasePulse(attackProgress, 0, Math.max(activeStart - 0.08, 0.12), activeStart + 0.04) : 0;
+  const attackStrike = player.attack ? phasePulse(attackProgress, Math.max(activeStart - 0.06, 0), activeStart + 0.05, Math.min(activeEnd + 0.08, 1)) : 0;
+  const attackRecover = player.attack ? smoothstep(activeEnd, 1, attackProgress) : 0;
+  const attackPulse = player.attack ? Math.max(attackLoad * 0.58, attackStrike, Math.sin(attackProgress * Math.PI) * 0.34) : 0;
+  const contactPulse =
+    clamp(player.contactTimer / GAME.contactVisualTime, 0, 1) *
+    clamp(0.22 + player.contactPenetration * 1.35 + player.contactImpulse * 0.03, 0, 1.05);
+  const blockPulse = clamp(player.blockTimer / GAME.blockVisualTime, 0, 1);
+  const reactionPulse =
+    player.reactionTimer > 0
+      ? easeOutQuad(clamp(player.reactionTimer / player.reactionDuration, 0, 1)) * player.reactionStrength
+      : 0;
+  const landingPulse = clamp(player.landImpact, 0, 1.25);
+  const threatened =
+    Boolean(opponent.attack) &&
+    !player.attack &&
+    !player.ko &&
+    inAttackRange(opponent, player, opponent.attack);
+  const justLanded = grounded && !motion.wasGrounded;
+  const justLifted = !grounded && motion.wasGrounded;
+  const recoil = player.hurtTimer > 0.01 ? 1 : 0;
+  const facingFlip = motion.lastFacing !== player.facing;
+  const stepWave = Math.sin(player.stepTime * 1.45 + motion.stepPhase);
+  const plantWave = Math.pow(Math.abs(stepWave), 1.45);
+  const breathWave = Math.sin(elapsed * 1.18 + motion.stepPhase * 0.63);
+  const travelWave = Math.sin(elapsed * 0.74 + motion.stepPhase * 1.4);
+  const stridePulse = clamp(moveMagnitude + Math.abs(moveDelta) * 0.5, 0, 1);
+
+  motion.landing = damp(motion.landing, justLanded ? 0.85 + landingPulse * 0.5 : landingPulse * 0.18, 0.24);
+  motion.impact = damp(motion.impact, recoil, 0.18);
+  motion.plant = damp(motion.plant, grounded ? plantWave * stridePulse : 0, 0.18);
+  motion.contact = damp(motion.contact, contactPulse, 0.22);
+  motion.block = damp(motion.block, blockPulse, 0.28);
+  motion.reaction = damp(motion.reaction, reactionPulse, 0.24);
+  motion.breath = damp(
+    motion.breath,
+    (grounded ? 0.005 : 0.002) * breathWave + moveMagnitude * 0.0015,
+    0.08,
+  );
+  motion.rootJolt = damp(
+    motion.rootJolt,
+    clamp(
+      (facingFlip ? player.facing * 0.03 : 0) +
+        (attackType === "punch" ? player.facing * attackStrike * 0.045 : 0) +
+        recoil * player.facing * 0.06 -
+        player.reactionDirection * motion.reaction * 0.08 +
+        (threatened ? player.facing * 0.012 : 0) +
+        player.contactDirection * contactPulse * 0.036,
+      -0.2,
+      0.2,
+    ),
+    0.09,
+  );
+  motion.sway = damp(
+    motion.sway,
+    clamp(
+      moveDelta * 0.07 +
+        (threatened ? player.facing * 0.025 : 0) +
+        (attackType === "punch" ? player.facing * attackStrike * 0.03 : 0) +
+        player.reactionDirection * motion.reaction * 0.04 +
+        player.contactDirection * contactPulse * 0.036,
+      -0.22,
+      0.22,
+    ),
+    0.12,
+  );
+  motion.leanX = damp(
+    motion.leanX,
+    clamp(
+      (grounded ? -moveMagnitude * 0.052 : -0.1) +
+        (attackType === "punch" ? -0.045 * attackStrike + 0.035 * attackLoad : 0) +
+        (recoil ? 0.08 : 0) +
+        motion.reaction * 0.08 +
+        motion.block * 0.04 +
+        (justLanded ? 0.035 : 0) +
+        contactPulse * 0.024,
+      -0.24,
+      0.24,
+    ),
+    0.14,
+  );
+  motion.leanZ = damp(
+    motion.leanZ,
+    clamp(
+      player.moveInput * -0.095 +
+        (threatened ? player.facing * 0.05 : 0) +
+        (attackType === "punch" ? player.facing * 0.04 * attackStrike : 0) +
+        (recoil ? -player.facing * 0.03 : 0) -
+        player.reactionDirection * motion.reaction * 0.07 +
+        player.contactDirection * contactPulse * 0.04,
+      -0.26,
+      0.26,
+    ),
+    0.14,
+  );
+  motion.rootBob = damp(
+    motion.rootBob,
+    grounded
+      ? -motion.plant * (0.032 + stridePulse * 0.045) +
+          breathWave * 0.004 +
+          travelWave * 0.002 * stridePulse -
+          motion.block * 0.026 -
+          motion.reaction * 0.022
+      : -0.07 + attackPulse * 0.008,
+    0.12,
+  );
+  motion.posePitch = damp(
+    motion.posePitch,
+    clamp(
+      (grounded ? -moveMagnitude * 0.028 : -0.06) +
+        (attackType === "punch" ? -0.075 * attackStrike + 0.04 * attackLoad : 0) +
+        (recoil ? 0.06 : 0) +
+        motion.block * 0.055 +
+        motion.reaction * 0.045 +
+        (justLanded ? 0.03 : 0),
+      -0.24,
+      0.24,
+    ),
+    0.1,
+  );
+  motion.poseRoll = damp(
+    motion.poseRoll,
+    clamp(
+      motion.sway * 0.55 +
+        (threatened ? player.facing * 0.035 : 0) +
+        (recoil ? -player.facing * 0.02 : 0) -
+        player.reactionDirection * motion.reaction * 0.06 +
+        player.contactDirection * contactPulse * 0.032,
+      -0.18,
+      0.18,
+    ),
+    0.12,
+  );
+  motion.poseYaw = damp(
+    motion.poseYaw,
+    clamp(
+      moveDelta * 0.025 +
+        (facingFlip ? player.facing * 0.04 : 0) +
+        attackStrike * player.facing * 0.024 -
+        player.reactionDirection * motion.reaction * 0.05,
+      -0.14,
+      0.14,
+    ),
+    0.1,
+  );
+  motion.shieldLag = damp(
+    motion.shieldLag,
+    clamp(
+      (threatened ? 0.1 : 0) +
+        motion.block * 0.24 +
+        (moveMagnitude * 0.03) -
+        recoil * 0.02,
+      -0.06,
+      0.32,
+    ),
+    0.12,
+  );
+  motion.swordLag = damp(
+    motion.swordLag,
+    clamp(
+      (attackType === "punch" ? 0.2 * attackStrike - 0.08 * attackLoad : 0) +
+        stridePulse * 0.02 -
+        moveMagnitude * 0.01,
+      -0.1,
+      0.24,
+    ),
+    0.12,
+  );
+  motion.followThrough = damp(
+    motion.followThrough,
+    player.attack ? Math.max(attackStrike, attackRecover * 0.5) : 0,
+    0.18,
+  );
+
+  motionRoot.position.x = player.x + motion.rootJolt + motion.sway * 0.04 - player.reactionDirection * motion.reaction * 0.035;
+  const desiredRootY =
+    GAME.groundY +
+    player.y +
+    motion.rootBob -
+    motion.landing * 0.075 -
+    landingPulse * 0.025 -
+    motion.impact * 0.035 -
+    motion.contact * 0.018;
+  motionRoot.position.y = Math.max(GAME.groundY + player.y, desiredRootY);
+  motionRoot.position.z =
+    player.z +
+    motion.breath * 0.5 +
+    motion.followThrough * 0.01 -
+    motion.block * 0.02;
+  motionRoot.rotation.x = motion.leanX + (justLifted ? -0.03 : 0) + (justLanded ? 0.02 : 0);
+  motionRoot.rotation.z =
+    motion.leanZ +
+    motion.sway * 0.35 +
+    player.contactDirection * motion.contact * 0.052 -
+    player.reactionDirection * motion.reaction * 0.06;
+
+  if (poseRoot !== motionRoot) {
+    poseRoot.rotation.x = motion.posePitch;
+    poseRoot.rotation.y = motion.poseYaw;
+    poseRoot.rotation.z = motion.poseRoll;
+    poseRoot.position.x = motion.sway * 0.02 - player.reactionDirection * motion.reaction * 0.025;
+    poseRoot.position.y = Math.max(GAME.footClearanceY, motion.breath - motion.landing * 0.025 - motion.contact * 0.015);
+    poseRoot.position.z = motion.followThrough * 0.012;
+  }
+
+  if (fighter.weaponTrail) {
+    fighter.weaponTrail.position.y = -0.95 - (attackType === "punch" ? attackStrike * 0.18 : 0) - motion.swordLag * 0.1;
+    fighter.weaponTrail.rotation.z = Math.PI / 2 + motion.followThrough * 0.14;
+  }
+
+  if (fighter.usingClips) {
+    // Limb overlays act in clip space, where +x always faces the duel axis
+    // (the second fighter's rig is mirrored), so no facing flip is needed.
+    const attackDrive = attackType === "punch" ? attackStrike : 0;
+    const guardDrive = Math.max(threatened ? 0.5 : 0, motion.block * 0.85, player.hurtTimer > 0 ? 0.25 : 0);
+
+    fighter.swordArm.rotation.z += attackDrive * 0.28 - attackLoad * 0.08;
+    fighter.swordArm.rotation.x += -attackDrive * 0.1;
+    if (fighter.swordElbow) {
+      fighter.swordElbow.rotation.z += -attackDrive * 0.22 + attackLoad * 0.16;
+    }
+    if (fighter.spineRig) {
+      fighter.spineRig.rotation.y += -attackDrive * 0.2 + attackLoad * 0.12 + player.contactDirection * contactPulse * 0.05;
+      fighter.spineRig.rotation.z += -attackDrive * 0.05 + motion.reaction * 0.05;
+    }
+
+    fighter.shieldArm.rotation.y += guardDrive * 0.28;
+    fighter.shieldArm.rotation.z += guardDrive * 0.32;
+    fighter.shieldArm.rotation.x += motion.block * 0.1;
+    if (fighter.shieldElbow) {
+      fighter.shieldElbow.rotation.x += -guardDrive * 0.12;
+    }
+    clampShieldArmPose(fighter.shieldArm);
+
+    // Eyes stay locked on the opponent: tighten the gaze when they close in,
+    // glance down when they fall, track them into the air.
+    if (fighter.neckRig) {
+      const duelGap = Math.abs(opponent.x - player.x);
+      motion.headYaw = damp(
+        motion.headYaw,
+        clamp((3.6 - duelGap) * 0.05, -0.1, 0.16) + attackDrive * 0.06 - motion.reaction * 0.08,
+        0.1,
+      );
+      motion.headPitch = damp(
+        motion.headPitch,
+        (opponent.ko ? 0.32 : 0) + motion.block * 0.08 - (opponent.y > 0.4 ? 0.14 : 0),
+        0.12,
+      );
+      fighter.neckRig.rotation.y += motion.headYaw;
+      fighter.neckRig.rotation.x += motion.headPitch;
+    }
+
+    const stanceBend = motion.block * 0.12 + motion.reaction * 0.05 + motion.plant * 0.05;
+    if (fighter.leftKnee) {
+      fighter.leftKnee.rotation.x += stanceBend;
+    }
+    if (fighter.rightKnee) {
+      fighter.rightKnee.rotation.x += stanceBend * 0.72 + attackDrive * 0.04;
+    }
+    // Foot leveling: the staggered guard stance leaves the rear (left) foot
+    // persistently pitched toe-down (measured heel->toe world.y ~ -0.41, never
+    // flatter than -0.18) — reading as a hoof/tip-toe. A negative rotation.x
+    // raises the toe, so bias each foot back toward flat here. This is the same
+    // node channel the clips/overlays use, so it mirrors correctly for p2. Kept
+    // gentle so an actual walk step's heel-toe roll still reads.
+    if (fighter.leftFoot) {
+      fighter.leftFoot.rotation.x += -motion.plant * 0.055 - 0.26;
+    }
+    if (fighter.rightFoot) {
+      fighter.rightFoot.rotation.x += -motion.plant * 0.05 + motion.block * 0.035 - 0.08;
+    }
+
+    // Idle life: subtle breathing + weight-shift layered on the settled clip
+    // pose. Applied here — post-capture, identically to the guard/attack drives
+    // above — so restoreFighterClipPose zeroes it out next frame and nothing
+    // compounds through a frozen action (no kneeling regression). idleLife damps
+    // to 0 the instant the fighter acts, so it never fights an action animation.
+    const idleActive =
+      grounded &&
+      !player.attack &&
+      player.hurtTimer <= 0.01 &&
+      player.blockTimer <= 0.02 &&
+      !player.ko &&
+      !threatened &&
+      moveMagnitude < 0.08;
+    fighter.idleLife = damp(fighter.idleLife ?? 0, idleActive ? 1 : 0, 0.08);
+    const idleLife = fighter.idleLife;
+    if (idleLife > 0.001) {
+      const idleBreath = Math.sin(elapsed * 1.5 + motion.stepPhase) * idleLife;
+      const idleShift = Math.sin(elapsed * 0.62 + motion.stepPhase * 1.3) * idleLife;
+      if (fighter.spineRig) {
+        fighter.spineRig.rotation.x += idleBreath * 0.015;
+        fighter.spineRig.rotation.z += idleShift * 0.01;
+      }
+      if (fighter.neckRig) {
+        fighter.neckRig.rotation.x += idleBreath * 0.01;
+      }
+      fighter.shieldArm.rotation.x += idleBreath * 0.018;
+      fighter.shieldArm.rotation.z += idleShift * 0.014;
+      clampShieldArmPose(fighter.shieldArm);
+      fighter.swordArm.rotation.x += -idleBreath * 0.012;
+      if (fighter.leftKnee) {
+        fighter.leftKnee.rotation.x += idleShift * 0.02;
+      }
+      if (fighter.rightKnee) {
+        fighter.rightKnee.rotation.x += -idleShift * 0.02;
+      }
+      if (fighter.leftFoot) {
+        fighter.leftFoot.rotation.x += idleShift * 0.012;
+      }
+      if (fighter.rightFoot) {
+        fighter.rightFoot.rotation.x += -idleShift * 0.012;
+      }
+    }
+    clampLimbRotation(fighter.leftLeg, -0.75, 0.7, 0.2, 0.5);
+    clampLimbRotation(fighter.rightLeg, -0.75, 0.7, 0.2, 0.5);
+    clampLimbRotation(fighter.leftKnee, 0.0, 1.5, 0.06, 0.06);
+    clampLimbRotation(fighter.rightKnee, 0.0, 1.5, 0.06, 0.06);
+    clampLimbRotation(fighter.leftFoot, -0.85, 0.65, 0.1, 0.1);
+    clampLimbRotation(fighter.rightFoot, -0.85, 0.65, 0.1, 0.1);
+  }
+
+  if (fighter.accentLight) {
+    fighter.accentLight.position.y = 2.75 + motion.breath * 1.4 + motion.followThrough * 0.12;
+    fighter.accentLight.position.x = player.facing * motion.sway * 0.9;
+    fighter.accentLight.position.z = 0.7 + motion.rootBob * 0.8;
+    fighter.accentLight.intensity = clamp(
+      0.34 +
+        motion.breath * 2.5 +
+        motion.followThrough * 0.14 +
+        motion.impact * 0.2 +
+        motion.block * 0.08 +
+        motion.reaction * 0.1 +
+        (threatened ? 0.05 : 0) +
+        attackStrike * 0.1,
+      0.22,
+      0.72,
+    );
+  }
+
+  applyHurtFlash(fighter, player);
+
+  motion.wasGrounded = grounded;
+  motion.lastMoveInput = player.moveInput;
+  motion.lastAttackType = attackType;
+  motion.lastFacing = player.facing;
+}
+
+const lighting = buildSky();
+const terrain = buildTerrain();
+const footShadows = terrain.footShadows;
+const arenaShell = buildArenaShell();
+buildArchRow({ count: 56, radiusX: 31.6, radiusZ: 23.7, y: 3.05, postHeight: 4.4, archWidth: 2.05, depth: 1.1 });
+buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
+let imperialBox = buildImperialBox();
+const sails = buildVelarium();
+const banners = buildBanners();
+const pennants = buildPennants();
+const crowdPack = buildCrowd();
+buildDiscardedProps();
+const gateDepthDressings = buildGateDepthDressings();
+buildGuards();
+const dustPack = buildDust();
+const effects = buildImpactEffects();
+const sunBeams = buildSunBeams();
+const canopyShadows = buildCanopyShadows();
+const braziers = buildBraziers();
+const birds = buildBirds();
+const groundPuffs = buildGroundPuffs();
+const sandMarks = buildSandMarks();
+const damagePopups = buildDamagePopups();
+const sceneObjects = {
+  terrain,
+  arenaShell,
+  imperialBox,
+  crowdPack,
+  heroGates: [],
+  arenaFloor: arenaShell.arenaFloor,
+  retainingWall: arenaShell.retainingWall,
+};
+const openAiController = fighterConfigById.get("p1") ?? {
+  id: "p1",
+  provider: "openai",
+  label: "OpenAI",
+  displayName: "OpenAI",
+  model: "gpt-5-nano",
+  configured: false,
+};
+const claudeController = fighterConfigById.get("p2") ?? {
+  id: "p2",
+  provider: "anthropic",
+  label: "Claude",
+  displayName: "Claude",
+  model: "claude-3-5-haiku-20241022",
+  configured: false,
+};
+
+const players = [
+  createPlayer({
+    id: "p1",
+    label: openAiController.label,
+    fighter: createAssetBackedFighter({
+      accentColor: 0xa72b23,
+      armorColor: 0xd8d1bf,
+      side: 1,
+      shieldType: "round",
+    }),
+    x: -1.85,
+    z: -0.8,
+    controller: openAiController,
+    facing: 1,
+    accentColor: 0xa72b23,
+  }),
+  createPlayer({
+    id: "p2",
+    label: claudeController.label,
+    fighter: createAssetBackedFighter({
+      accentColor: 0x3e6a9e,
+      armorColor: 0xc4d5e4,
+      side: -1,
+      shieldType: "rect",
+    }),
+    x: 1.85,
+    z: -0.8,
+    controller: claudeController,
+    facing: -1,
+    accentColor: 0x3e6a9e,
+  }),
+];
+
+window.MAXIMUS_DEBUG = { players, matchState, GAME, ATTACKS };
+
+const updateImpactEffects = buildImpactEffectsUpdater(effects);
+
+function hudModelName(controller) {
+  return controller?.model || controller?.label || "Model";
+}
+
+function syncControllerLabels() {
+  p1AgentNameEl.textContent = brandDisplayLabel(players[0].controller);
+  p2AgentNameEl.textContent = brandDisplayLabel(players[1].controller);
+
+  syncModelLine(players[0], p1ModelTextEl, p1PanelEl);
+  syncModelLine(players[1], p2ModelTextEl, p2PanelEl);
+  syncPlanReadout(players[0], p1PlanTextEl, p1ReadTextEl);
+  syncPlanReadout(players[1], p2PlanTextEl, p2ReadTextEl);
+}
+
+function resetMatch({ startFight = matchState.assetsReady || matchState.assetStatus === "fallback" } = {}) {
+  matchState.isOver = false;
+  matchState.winner = null;
+  matchState.winnerId = null;
+  matchState.combo.owner = null;
+  matchState.combo.count = 0;
+  matchState.combo.expiresAt = 0;
+  matchState.impact.timeLeft = 0;
+  matchState.director.koTime = 0;
+  matchState.director.hitStopTime = 0;
+  matchState.director.shakeTime = 0;
+  matchState.director.shakeDuration = 0.001;
+  matchState.director.shakeStrength = 0;
+  matchState.director.shakeDirection = 1;
+  matchState.fightStarted = Boolean(startFight);
+  matchState.startedAtEpochMs = Date.now();
+  matchState.startedPerformanceMs = performance.now();
+  matchState.lastExchangeAt = performance.now() - (matchState.fightStarted ? 1800 : 0);
+  matchState.historySaved = false;
+  matchState.historySaveState = HISTORY_ENABLED ? "armed" : "disabled";
+  matchState.autoRestartAt = 0;
+  matchState.decisionFeed = [];
+  decisionFeedListEl?.replaceChildren();
+  roundBannerEl.textContent = matchState.fightStarted ? (TEST_MODE ? "Opening Book" : "Fight") : "Loading Arena";
+  roundSubtextEl.textContent = !matchState.fightStarted
+    ? "Preparing the full visual arena before the opening clash."
+    : TEST_MODE
+    ? LIVE_MODE_READY
+      ? "The first 10 moves for each gladiator are emulated locally, then live model-vs-model play resumes."
+      : "The first 10 moves for each gladiator are emulated locally, then local fallback decisions continue the duel."
+    : LIVE_MODE_READY
+      ? "First gladiator to empty the opponent health wins. Server-side models decide the moves."
+      : "No API keys detected. Local fallback is driving a full-speed recordable duel.";
+  duelStateEl.textContent = matchState.fightStarted ? "Opening clash" : "Preparing arena";
+  clearSandMarks(sandMarks);
+  resetPlayerState(players[0], -1.85, 1);
+  resetPlayerState(players[1], 1.85, -1);
+  if (!matchState.fightStarted) {
+    for (const player of players) {
+      player.ai.nextDecisionAt = Number.POSITIVE_INFINITY;
+      player.ai.lastAction = "idle";
+      player.ai.lastNote = "Preparing arena visuals";
+    }
+  }
+  applyHealthUI(players[0], p1HealthBar, p1HealthText, p1HealthGhostEl);
+  applyHealthUI(players[1], p2HealthBar, p2HealthText, p2HealthGhostEl);
+  hideWinnerOverlay();
+  if (matchState.fightStarted) {
+    flashFightBanner("FIGHT");
+  }
+  syncControllerLabels();
+  updateOpeningBoard();
+  updateRoundNarrative();
+}
+
+function updateAmbient(dt, elapsed) {
+  const wind = sampleWind(elapsed);
+
+  for (const sail of sails) {
+    applyClothWind(sail, elapsed, wind.gust, {
+      speed: sail.userData.speed * 1.5,
+      amplitude: sail.userData.amplitude,
+      waveLength: 2.6,
+      billow: 0.3,
+      phase: sail.userData.phase,
+    });
+  }
+
+  imperialBox.group.traverse((child) => {
+    if (!child.geometry?.attributes?.position || !child.userData.base) {
+      return;
+    }
+    applyClothWind(child, elapsed, wind.gust, {
+      speed: 1.7,
+      amplitude: child.userData.amplitude ?? 0.08,
+      waveLength: 2.9,
+      billow: 0.16,
+      phase: child.userData.phase ?? 0,
+    });
+  });
+
+  for (const gate of sceneObjects.heroGates) {
+    gate.traverse((child) => {
+      if (!child.geometry?.attributes?.position || !child.userData.base) {
+        return;
+      }
+      applyClothWind(child, elapsed, wind.gust, {
+        speed: 2.1,
+        amplitude: child.userData.amplitude ?? 0.06,
+        waveLength: 2.4,
+        billow: 0.12,
+        phase: child.userData.phase ?? 0,
+      });
+    });
+  }
+
+  const bannerGust = wind.gust * (0.7 + matchState.spectacleLevel * 0.3);
+  for (const banner of banners) {
+    applyClothWind(banner, elapsed, bannerGust, {
+      speed: 2.0,
+      amplitude: banner.userData.amplitude + banner.userData.twist * 0.5,
+      waveLength: 3.4,
+      billow: 0.34,
+      phase: banner.userData.phase,
+    });
+  }
+
+  const crowdReaction = matchState.crowdReaction;
+  const crowdReactionAge = crowdReaction.duration - crowdReaction.timeLeft;
+  for (const layer of [
+    { mesh: crowdPack.nearCrowd, data: crowdPack.nearData },
+    { mesh: crowdPack.farCrowd, data: crowdPack.farData },
+  ]) {
+    const hasNearDetails = layer.mesh === crowdPack.nearCrowd && crowdPack.nearHeads && crowdPack.nearArms;
+    for (let index = 0; index < layer.data.length; index += 1) {
+      const person = layer.data[index];
+      if (person.hidden) {
+        continue;
+      }
+      const sectionWave = Math.sin(elapsed * 1.2 + person.section * 0.9) * 0.06;
+      const cheer =
+        Math.sin(elapsed * (1.45 + person.intensity * 0.8) + person.phase) *
+        0.11 *
+        (matchState.spectacleLevel + (matchState.crowdSurge ?? 0));
+
+      const angleDelta = Math.abs(Math.atan2(Math.sin(person.angle - crowdReaction.angle), Math.cos(person.angle - crowdReaction.angle)));
+      const waveDelay = (person.row ?? 0) * 0.075 + angleDelta * 0.09;
+      const reactionWave =
+        crowdReaction.timeLeft > 0
+          ? phasePulse(crowdReactionAge, waveDelay, waveDelay + 0.16, waveDelay + 0.72) *
+            crowdReaction.strength *
+            (person.waveBias ?? 1)
+          : 0;
+
+      const localMotion = cheer + sectionWave + reactionWave;
+      const motionLift = Math.abs(localMotion) * (person.billboard ? 0.15 : person.seated ? 0.12 : 0.3);
+      const position = ellipsePoint(person.radiusX, person.radiusZ, person.angle, person.baseY + motionLift);
+      const yaw = person.yaw + cheer * 0.14 + sectionWave * 0.1 + reactionWave * 0.08;
+      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, person.lean ?? 0));
+      tempScale.copy(person.scale);
+      tempScale.y += Math.abs(localMotion) * (person.billboard ? 0.12 : person.seated ? 0.08 : 0.24);
+      tempMatrix.compose(position, tempQuaternion, tempScale);
+      layer.mesh.setMatrixAt(index, tempMatrix);
+      if (hasNearDetails) {
+        const lift = localMotion;
+        setCrowdDetailInstance(crowdPack.nearHeads, index, person, position, yaw, lift, 0);
+        setCrowdDetailInstance(crowdPack.nearHair, index, person, position, yaw, lift, 2);
+        setCrowdDetailInstance(crowdPack.nearArms, index * 2, person, position, yaw, lift, -1);
+        setCrowdDetailInstance(crowdPack.nearArms, index * 2 + 1, person, position, yaw, -lift, 1);
+        if (person.hasHat) {
+          setCrowdDetailInstance(crowdPack.nearHats, index, person, position, yaw, lift, 4);
+        }
+        if (person.seated && crowdPack.nearLaps) {
+          setCrowdDetailInstance(crowdPack.nearLaps, index, person, position, yaw, lift, 5);
+        } else if (crowdPack.nearRobes) {
+          setCrowdDetailInstance(crowdPack.nearRobes, index, person, position, yaw, lift, 6);
+        }
+      }
+    }
+    layer.mesh.instanceMatrix.needsUpdate = true;
+    if (hasNearDetails) {
+      crowdPack.nearHeads.instanceMatrix.needsUpdate = true;
+      crowdPack.nearHair.instanceMatrix.needsUpdate = true;
+      crowdPack.nearHats.instanceMatrix.needsUpdate = true;
+      crowdPack.nearArms.instanceMatrix.needsUpdate = true;
+      crowdPack.nearRobes.instanceMatrix.needsUpdate = true;
+      crowdPack.nearLaps.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  const dustPositions = dustPack.dust.geometry.attributes.position;
+  for (let index = 0; index < dustPack.dustData.length; index += 1) {
+    const mote = dustPack.dustData[index];
+    const swirl = elapsed * mote.speed + mote.wobble;
+    dustPositions.setXYZ(
+      index,
+      Math.cos(mote.angle + swirl * 0.32) * mote.radius + Math.sin(swirl * 0.53 + mote.wobble) * wind.gust * 0.9,
+      mote.baseY + Math.sin(swirl) * 0.18 + Math.sin(swirl * 2.7 + mote.wobble * 1.4) * 0.07 + wind.gust * 0.14,
+      Math.sin(mote.angle + swirl * 0.28) * mote.radius * 0.66 + Math.cos(swirl * 0.41 + mote.wobble) * wind.gust * 0.5,
+    );
+  }
+  dustPositions.needsUpdate = true;
+
+  for (const beam of sunBeams) {
+    beam.material.opacity =
+      beam.userData.baseOpacity +
+      Math.sin(elapsed * 0.72 + beam.userData.phase) * 0.05 * matchState.spectacleLevel +
+      (wind.gust - 0.6) * 0.012;
+    beam.position.x = beam.userData.offsetX + Math.sin(elapsed * 0.34 + beam.userData.phase) * 0.6;
+    beam.position.y = beam.userData.offsetY + Math.cos(elapsed * 0.26 + beam.userData.phase) * 0.4;
+  }
+
+  for (const patch of canopyShadows) {
+    const drift = patch.userData;
+    patch.position.x = drift.x + Math.sin(elapsed * 0.05 + drift.phase) * 1.7;
+    patch.position.z = drift.z + Math.cos(elapsed * 0.04 + drift.phase * 1.3) * 1.2;
+    patch.material.opacity = 0.13 + wind.gust * 0.03 + Math.sin(elapsed * 0.4 + drift.phase) * 0.02;
+  }
+
+  for (const flame of braziers.flames) {
+    const flick =
+      Math.sin(elapsed * 12.7 + flame.userData.phase * 3.1) * 0.5 +
+      Math.sin(elapsed * 23.3 + flame.userData.phase) * 0.5;
+    // Uniform scale pulse (0.07–0.16 range) compensates for removed PointLight warmth.
+    const pulse = 1 + flick * 0.115;
+    flame.scale.set(pulse * (1 + flick * 0.07), pulse * (1 + flick * 0.16 + wind.gust * 0.08), pulse);
+    flame.material.opacity = 0.66 + flick * 0.14;
+  }
+
+  for (const bird of birds) {
+    const flight = bird.userData;
+    const angle = elapsed * flight.speed + flight.phase;
+    bird.position.set(
+      Math.cos(angle) * flight.radius,
+      flight.height + Math.sin(elapsed * 0.5 + flight.phase) * 1.4,
+      Math.sin(angle) * flight.radius * 0.7 - 4,
+    );
+    bird.rotation.y = -angle + (flight.speed > 0 ? 0 : Math.PI);
+    const flap = Math.sin(elapsed * flight.flap + flight.phase) * 0.5;
+    for (const wing of flight.wings) {
+      wing.rotation.y = wing.userData.side * flap;
+    }
+  }
+
+  matchState.crowdSurge = Math.max(0, (matchState.crowdSurge ?? 0) - dt * 0.9);
+  matchState.crowdReaction.timeLeft = Math.max(0, matchState.crowdReaction.timeLeft - dt);
+
+  if (lighting.skyDome) {
+    lighting.skyDome.material.uniforms.time.value = elapsed;
+  }
+  lighting.sunLight.intensity = 2.35 + matchState.spectacleLevel * 0.14;
+  lighting.fill.intensity = 1.7 + matchState.spectacleLevel * 0.28;
+  lighting.rimLight.intensity = 0.78 + matchState.spectacleLevel * 0.08;
+}
+
+function updateAiController(player, opponent, elapsed, nowMs) {
+  if (!matchState.fightStarted) {
+    player.moveInput = 0;
+    return;
+  }
+  if (matchState.isOver || player.ko) {
+    player.moveInput = 0;
+    return;
+  }
+
+  if (!player.ai.pending && nowMs >= player.ai.nextDecisionAt) {
+    if (!consumeOpeningAction(player, nowMs)) {
+      void requestAiDecision(player, opponent, elapsed, nowMs);
+    }
+  }
+
+  const hasMoveAction = player.ai.moveAction === "right" || player.ai.moveAction === "left";
+  const pendingMoveGrace =
+    player.ai.pending && hasMoveAction && nowMs <= player.ai.moveUntil + AI_PENDING_MOVE_GRACE_MS;
+
+  if (player.ai.moveUntil > nowMs || pendingMoveGrace) {
+    player.moveInput = player.ai.moveAction === "right" ? 1 : player.ai.moveAction === "left" ? -1 : 0;
+  } else {
+    player.moveInput = 0;
+  }
+
+  applyDuelAwareness(player, opponent, nowMs);
+}
+
+function updateAiControllers(elapsed, nowMs) {
+  // Launch both model requests in the same frame; each resolves independently.
+  updateAiController(players[0], players[1], elapsed, nowMs);
+  updateAiController(players[1], players[0], elapsed, nowMs);
+}
+
+function forceCloseRangeExchange(nowMs) {
+  if (!matchState.fightStarted) {
+    return;
+  }
+  if (matchState.isOver || nowMs - matchState.lastExchangeAt < 1450) {
+    return;
+  }
+
+  const [left, right] = players;
+  if (left.ko || right.ko || left.attack || right.attack || left.hurtTimer > 0 || right.hurtTimer > 0) {
+    return;
+  }
+
+  const distance = Math.abs(right.x - left.x);
+  if (distance > ATTACKS.punch.range + 0.08) {
+    for (const [player, opponent] of [
+      [left, right],
+      [right, left],
+    ]) {
+      if (player.attackCooldown > 0 || player.blockTimer > 0) {
+        continue;
+      }
+      const toward = directionTowardOpponent(player, opponent);
+      player.ai.moveAction = toward;
+      player.ai.moveUntil = nowMs + 520;
+      player.moveInput = toward === "right" ? 1 : -1;
+      player.ai.lastNote = "Referee: close distance";
+    }
+    return;
+  }
+
+  const attacker = hasDuelInitiative(left, nowMs) ? left : right;
+  const defender = attacker === left ? right : left;
+  if (canAttackNow(attacker)) {
+    startAttack(attacker, chooseRangeAttack(attacker, distance, nowMs), nowMs);
+    attacker.ai.lastNote = "Referee: forced close exchange";
+  } else if (!defender.attack && defender.hurtTimer <= 0) {
+    startBlock(defender, attacker.facing, nowMs, "Referee: shield guard", false);
+  }
+}
+
+function updatePlayerPhysics(player, opponent, dt) {
+  player.facing = facingFor(player, opponent);
+  player.attackCooldown = Math.max(0, player.attackCooldown - dt);
+  player.recoverTimer = Math.max(0, player.recoverTimer - dt);
+  player.hurtTimer = Math.max(0, player.hurtTimer - dt);
+  player.invuln = Math.max(0, player.invuln - dt);
+  player.landImpact = Math.max(0, player.landImpact - dt * 4.4);
+  player.contactTimer = Math.max(0, player.contactTimer - dt);
+  player.contactPuffCooldown = Math.max(0, player.contactPuffCooldown - dt);
+  player.blockTimer = Math.max(0, player.blockTimer - dt);
+  player.reactionTimer = Math.max(0, player.reactionTimer - dt);
+  if (player.reactionTimer <= 0) {
+    player.reactionType = "none";
+  }
+  player.contactPenetration = damp(player.contactPenetration, 0, 0.18);
+  player.contactImpulse = damp(player.contactImpulse, 0, 0.16);
+
+  const grounded = player.y <= 0.001;
+  player.velocityY = Math.max(player.velocityY - GAME.gravity * dt, -GAME.maxFallSpeed);
+  player.y += player.velocityY * dt;
+  if (player.y <= 0) {
+    const landingSpeed = Math.abs(Math.min(player.velocityY, 0));
+    player.y = 0;
+    if (landingSpeed > 2.2) {
+      player.landImpact = Math.max(player.landImpact, clamp((landingSpeed - 2.2) / 9.5, 0, 1.25));
+    }
+    player.velocityY = 0;
+  }
+  const isGrounded = player.y <= 0.001;
+
+  const gap = opponent.x - player.x;
+  const distance = Math.abs(gap);
+  const directionToOpponent = gap >= 0 ? 1 : -1;
+  const crowding = clamp((GAME.preferredSpacing - distance) / Math.max(GAME.preferredSpacing - GAME.minSpacing, 0.001), 0, 1);
+  let effectiveMoveInput = player.moveInput;
+  if (!player.attack && Math.sign(effectiveMoveInput || 0) === directionToOpponent && crowding > 0) {
+    effectiveMoveInput = mix(effectiveMoveInput, -directionToOpponent * 0.35, crowding);
+  }
+  const controlScalar = player.attack ? 0.16 : player.blockTimer > 0 ? 0.36 : player.recoverTimer > 0 ? 0.56 : 1;
+  const hurtScalar = player.hurtTimer > 0 ? 0.28 : 1;
+  const targetVelocityX = effectiveMoveInput * GAME.moveSpeed * controlScalar * hurtScalar;
+  const acceleration = isGrounded ? GAME.moveAcceleration : GAME.airAcceleration;
+  player.velocityX = approach(player.velocityX, targetVelocityX, acceleration * dt);
+  if (isGrounded) {
+    const frictionScale = Math.abs(player.moveInput) > 0.02 ? 0.18 : 1;
+    player.velocityX *= Math.exp(-GAME.stopFriction * frictionScale * dt);
+  } else {
+    player.velocityX *= Math.exp(-GAME.airFriction * dt);
+  }
+  player.x += (player.velocityX + player.impulseX) * dt;
+  player.impulseX *= Math.exp(-GAME.impulseFriction * dt);
+  const clampedX = clamp(player.x, GAME.minX, GAME.maxX);
+  if (clampedX !== player.x) {
+    player.velocityX = 0;
+    player.impulseX = 0;
+    player.x = clampedX;
+  }
+
+  const stepSpeed = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1.25);
+  if (stepSpeed > 0.04 && isGrounded) {
+    player.stepTime += dt * (5.8 + stepSpeed * 6.2);
+  } else {
+    player.stepTime += dt * 1.45;
+  }
+
+  if (!player.wasGrounded && isGrounded) {
+    spawnGroundPuff(groundPuffs, player.x, player.z - 0.12, 1);
+    spawnSandMark(sandMarks, player.x - player.facing * 0.04, player.z - 0.12, player.facing, "landing", 1.08);
+    spawnSandMark(sandMarks, player.x - player.facing * 0.2, player.z - 0.28, player.facing, "scuff", 0.75);
+  }
+
+  if (stepSpeed > 0.12 && isGrounded) {
+    player.footDustTimer -= dt;
+    player.footprintTimer -= dt;
+    if (player.footDustTimer <= 0) {
+      spawnGroundPuff(groundPuffs, player.x - player.facing * 0.18, player.z - 0.14, 0.4 + stepSpeed * 0.18);
+      player.footDustTimer = 0.1;
+    }
+    if (player.footprintTimer <= 0) {
+      const side = player.footprintSide;
+      spawnSandMark(
+        sandMarks,
+        player.x - player.facing * 0.24,
+        player.z - 0.16,
+        player.facing,
+        "footprint",
+        0.82 + stepSpeed * 0.18,
+        side * 0.16,
+      );
+      player.footprintSide *= -1;
+      player.footprintTimer = 0.18;
+    }
+  } else {
+    player.footDustTimer = Math.max(0, player.footDustTimer - dt);
+    player.footprintTimer = Math.max(0, player.footprintTimer - dt);
+  }
+
+  player.wasGrounded = isGrounded;
+}
+
+function resolvePlayerSpacing(playerA, playerB, dt) {
+  const distance = playerB.x - playerA.x;
+  const normal = distance >= 0 ? 1 : -1;
+  const leftPlayer = normal >= 0 ? playerA : playerB;
+  const rightPlayer = normal >= 0 ? playerB : playerA;
+  const separation = Math.max(Math.abs(distance), 0.001);
+  const eitherBlocking = playerA.blockTimer > 0 || playerB.blockTimer > 0;
+  const eitherRecovering = playerA.recoverTimer > 0 || playerB.recoverTimer > 0 || playerA.hurtTimer > 0 || playerB.hurtTimer > 0;
+  const requiredSpacing = eitherBlocking ? GAME.guardSpacing : eitherRecovering ? GAME.minSpacing + 0.18 : GAME.minSpacing;
+  const penetration = requiredSpacing - separation;
+  if (penetration <= 0) {
+    return;
+  }
+
+  const center = (leftPlayer.x + rightPlayer.x) * 0.5;
+  let targetLeft = center - requiredSpacing * 0.5;
+  let targetRight = center + requiredSpacing * 0.5;
+
+  if (targetLeft < GAME.minX) {
+    targetRight += GAME.minX - targetLeft;
+    targetLeft = GAME.minX;
+  }
+  if (targetRight > GAME.maxX) {
+    targetLeft -= targetRight - GAME.maxX;
+    targetRight = GAME.maxX;
+  }
+
+  leftPlayer.x = clamp(targetLeft, GAME.minX, GAME.maxX);
+  rightPlayer.x = clamp(targetRight, GAME.minX, GAME.maxX);
+
+  const remainingGap = rightPlayer.x - leftPlayer.x;
+  if (remainingGap < requiredSpacing - 0.001) {
+    const remaining = requiredSpacing - remainingGap;
+    const leftRoom = leftPlayer.x - GAME.minX;
+    const rightRoom = GAME.maxX - rightPlayer.x;
+    const pushLeft = Math.min(leftRoom, remaining * 0.5);
+    const pushRight = Math.min(rightRoom, remaining - pushLeft);
+    leftPlayer.x -= pushLeft;
+    rightPlayer.x += pushRight;
+  }
+
+  const relativeVelocity = (playerB.velocityX + playerB.impulseX) - (playerA.velocityX + playerA.impulseX);
+  const closingSpeed = Math.max(0, -relativeVelocity * normal);
+  const contactImpulse = penetration * GAME.contactStiffness + closingSpeed * GAME.contactDamping;
+  const aTryingIntoB = Math.sign(playerA.moveInput || 0) === normal;
+  const bTryingIntoA = Math.sign(playerB.moveInput || 0) === -normal;
+  if (aTryingIntoB) {
+    playerA.velocityX *= 0.18;
+    playerA.impulseX *= 0.36;
+  } else {
+    playerA.velocityX *= 0.55;
+    playerA.impulseX *= 0.62;
+  }
+  if (bTryingIntoA) {
+    playerB.velocityX *= 0.18;
+    playerB.impulseX *= 0.36;
+  } else {
+    playerB.velocityX *= 0.55;
+    playerB.impulseX *= 0.62;
+  }
+
+  for (const [player, direction] of [
+    [playerA, -normal],
+    [playerB, normal],
+  ]) {
+    player.contactTimer = Math.max(player.contactTimer, GAME.contactVisualTime);
+    player.contactDirection = direction;
+    player.contactPenetration = Math.max(player.contactPenetration, penetration);
+    player.contactImpulse = Math.max(player.contactImpulse, contactImpulse);
+  }
+
+  if (penetration > 0.08 && playerA.contactPuffCooldown <= 0 && playerB.contactPuffCooldown <= 0) {
+    const centerX = (playerA.x + playerB.x) * 0.5;
+    const puffStrength = clamp(0.46 + penetration * 0.8 + contactImpulse * 0.04, 0.5, 1.15);
+    spawnGroundPuff(groundPuffs, centerX, playerA.z - 0.18, puffStrength);
+    spawnSandMark(sandMarks, centerX, playerA.z - 0.2, normal, "scuff", puffStrength);
+    playerA.contactPuffCooldown = 0.16 + dt;
+    playerB.contactPuffCooldown = 0.16 + dt;
+  }
+}
+
+function updateAttackState(attacker, defender, dt) {
+  if (!matchState.fightStarted) {
+    return;
+  }
+  if (!attacker.attack || matchState.isOver || attacker.ko || defender.ko) {
+    return;
+  }
+
+  attacker.attack.elapsed += dt;
+  const { attack } = attacker;
+  const attackProgress = clamp(attack.elapsed / attack.duration, 0, 1);
+  const extensionTime = attack.windupEnd * 0.8;
+  if (!attack.windupImpulseApplied && attack.elapsed >= extensionTime) {
+    attack.windupImpulseApplied = true;
+    const gap = Math.abs(defender.x - attacker.x);
+    const reachNeed = clamp(gap - GAME.preferredSpacing, 0, 0.3);
+    const crowdBrake = clamp((GAME.preferredSpacing - gap) / Math.max(GAME.preferredSpacing - GAME.minSpacing, 0.001), 0, 1);
+    attacker.impulseX += attacker.facing * 0.38 * (0.25 + reachNeed) - attacker.facing * crowdBrake * 0.24;
+    spawnSandMark(sandMarks, attacker.x - attacker.facing * 0.38, attacker.z - 0.18, attacker.facing, "scuff", 0.62);
+  }
+
+  if (!attack.extensionImpulseApplied && attack.elapsed >= attack.hitStart) {
+    attack.extensionImpulseApplied = true;
+    defender.contactTimer = Math.max(defender.contactTimer, GAME.contactVisualTime * 0.45);
+    defender.contactDirection = attacker.facing;
+    defender.contactImpulse = Math.max(defender.contactImpulse, 1.36);
+    attacker.reactionType = "commit";
+  }
+
+  if (
+    !attack.hasHit &&
+    attack.elapsed >= attack.hitStart &&
+    attack.elapsed <= attack.hitEnd &&
+    (canBlockAttack(attacker, defender, attack) || inAttackRange(attacker, defender, attack))
+  ) {
+    attack.hasHit = true;
+    applyHit(attacker, defender, attack);
+  }
+
+  if (!attack.hasHit && !attack.whiffNoted && attack.elapsed > attack.hitEnd) {
+    attack.whiffNoted = true;
+    applyWhiffedAttack(attacker, defender, attack);
+  }
+
+  if (attack.elapsed >= attack.duration) {
+    attacker.recoverTimer = Math.max(attacker.recoverTimer, (attack.recovery ?? 0.2) * (attack.hasHit ? 1 : 1.24));
+    attacker.attack = null;
+  } else if (!attack.hasHit && attackProgress > 0.78 && attack.elapsed > attack.hitEnd) {
+    attacker.recoverTimer = Math.max(attacker.recoverTimer, 0.08);
+  }
+}
+
+function debugResolveStrikeScenario({ block = false, type = "punch" } = {}) {
+  const attacker = players[1];
+  const defender = players[0];
+  const attackType = ATTACKS[type] ? type : "punch";
+  const attackDefinition = ATTACKS[attackType];
+  const nowMs = performance.now();
+
+  for (const player of players) {
+    player.health = GAME.maxHealth;
+    player.x = player.id === "p1" ? -1.45 : 1.45;
+    player.y = 0;
+    player.velocityX = 0;
+    player.velocityY = 0;
+    player.impulseX = 0;
+    player.moveInput = 0;
+    player.attack = null;
+    player.attackCooldown = 0;
+    player.hurtTimer = 0;
+    player.invuln = 0;
+    player.blockTimer = 0;
+    player.recoverTimer = 0;
+    player.contactTimer = 0;
+    player.reactionTimer = 0;
+    player.ko = false;
+    player.ai.pending = false;
+    player.ai.moveAction = "idle";
+    player.ai.moveUntil = nowMs;
+    player.ai.nextDecisionAt = nowMs + 60000;
+  }
+
+  attacker.facing = -1;
+  defender.facing = 1;
+  attacker.attack = {
+    ...attackDefinition,
+    type: attackType,
+    elapsed: attackDefinition.hitStart + 0.06,
+    hasHit: false,
+    windupImpulseApplied: true,
+    extensionImpulseApplied: true,
+  };
+
+  if (block) {
+    startBlock(defender, attacker.facing, nowMs, "Debug scenario: block", true, true);
+  }
+
+  const beforeHealth = defender.health;
+  applyHit(attacker, defender, attacker.attack);
+  attacker.attack.hasHit = true;
+
+  return {
+    block,
+    type: attacker.attack.type,
+    beforeHealth,
+    afterHealth: defender.health,
+    damage: beforeHealth - defender.health,
+    impactKind: matchState.impact.kind,
+    impactDirection: matchState.impact.direction,
+    impactPosition: {
+      x: roundNumber(matchState.impact.position.x, 3),
+      y: roundNumber(matchState.impact.position.y, 3),
+      z: roundNumber(matchState.impact.position.z, 3),
+    },
+    attacker: {
+      x: roundNumber(attacker.x, 3),
+      velocityX: roundNumber(attacker.velocityX, 3),
+      impulseX: roundNumber(attacker.impulseX, 3),
+    },
+    defender: {
+      x: roundNumber(defender.x, 3),
+      velocityX: roundNumber(defender.velocityX, 3),
+      impulseX: roundNumber(defender.impulseX, 3),
+    },
+    blockTimer: defender.blockTimer,
+    duelState: duelStateEl.textContent,
+  };
+}
+
+Object.assign(window.MAXIMUS_DEBUG, {
+  debugResolveStrikeScenario,
+});
+
+function animatePlayer(player, opponent, elapsed, dt) {
+  const fighter = player.fighter;
+  const step = Math.sin(player.stepTime * 1.8);
+  const grounded = player.y <= 0.001;
+  const walkAmount = grounded ? clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1) * 0.45 : 0;
+
+  fighter.root.position.set(player.x, GAME.groundY + player.y, player.z);
+  fighter.root.rotation.y = damp(
+    fighter.root.rotation.y,
+    player.facing === 1 ? 0.9 : -0.9,
+    0.18,
+  );
+
+  let swordZ = -0.25;
+  let swordX = 0.06;
+  let shieldZ = 0.16;
+  let shieldX = 0;
+  let leftLegX = step * walkAmount;
+  let rightLegX = -step * walkAmount;
+  let trailOpacity = 0;
+  let trailScale = 0.7;
+
+  if (!grounded) {
+    leftLegX = 0.28;
+    rightLegX = -0.18;
+  }
+
+  if (player.attack?.type === "punch") {
+    const progress = clamp(player.attack.elapsed / player.attack.duration, 0, 1);
+    const eased = easeOutQuad(progress);
+    swordZ = -1.18 * eased;
+    swordX = 0.18 * eased;
+    shieldZ = 0.28 - eased * 0.08;
+    shieldX = eased * 0.12;
+    leftLegX = 0.12;
+    rightLegX = -0.08;
+    trailOpacity = Math.sin(progress * Math.PI) * 0.82;
+    trailScale = 0.95 + eased * 0.6;
+  }
+
+  const assetDriven = updateAssetDrivenFighter(player, opponent, dt, elapsed);
+  if (!assetDriven) {
+    const torsoTilt = player.hurtTimer > 0 ? Math.sin(elapsed * 38) * 0.08 : -player.moveInput * 0.07;
+    fighter.torso.rotation.z = damp(fighter.torso.rotation.z, torsoTilt, 0.18);
+    fighter.torso.rotation.x = damp(fighter.torso.rotation.x, grounded ? walkAmount * 0.06 : -0.12, 0.16);
+    fighter.torso.rotation.y = damp(fighter.torso.rotation.y, -player.moveInput * 0.04, 0.14);
+    fighter.swordArm.rotation.z = damp(fighter.swordArm.rotation.z, swordZ, 0.2);
+    fighter.swordArm.rotation.x = damp(fighter.swordArm.rotation.x, swordX, 0.2);
+    fighter.shieldArm.rotation.z = damp(fighter.shieldArm.rotation.z, shieldZ, 0.18);
+    fighter.shieldArm.rotation.x = damp(fighter.shieldArm.rotation.x, shieldX + player.hurtTimer * 0.1, 0.18);
+    fighter.leftLeg.rotation.x = damp(fighter.leftLeg.rotation.x, leftLegX, 0.2);
+    fighter.rightLeg.rotation.x = damp(fighter.rightLeg.rotation.x, rightLegX, 0.2);
+  }
+
+  applyFighterMotionOverlay(player, opponent, elapsed, dt);
+
+  const contactPulse = clamp(player.contactTimer / GAME.contactVisualTime, 0, 1);
+  const landingPulse = clamp(player.landImpact, 0, 1.25);
+  const markerScale = 1 + (player.attack ? 0.18 : 0) + (player.hurtTimer > 0 ? 0.12 : 0);
+  fighter.arenaMarker.position.y = GAME.sandSurfaceY + 0.004 - fighter.root.position.y;
+  fighter.arenaMarker.rotation.x = -Math.PI / 2 - fighter.root.rotation.x;
+  fighter.arenaMarker.rotation.z = -fighter.root.rotation.z;
+  fighter.arenaMarker.scale.setScalar(markerScale);
+  fighter.arenaMarker.material.opacity = player.invuln > 0 ? 0.5 : 0.22;
+  fighter.groundShadow.position.y = GAME.sandSurfaceY + 0.003 - fighter.root.position.y;
+  fighter.groundShadow.rotation.x = -Math.PI / 2 - fighter.root.rotation.x;
+  fighter.groundShadow.rotation.z = -fighter.root.rotation.z;
+  const shadowSpread = 1.02 + player.y * 0.16 - landingPulse * 0.08 + contactPulse * 0.05;
+  fighter.groundShadow.scale.set(shadowSpread, shadowSpread * 0.9, 1);
+  fighter.groundShadow.material.opacity = clamp(0.34 - player.y * 0.1 + landingPulse * 0.08 + contactPulse * 0.05, 0.08, 0.42);
+  fighter.weaponTrail.material.opacity = trailOpacity;
+  fighter.weaponTrail.scale.set(trailScale, 1, 1);
+  fighter.weaponTrail.rotation.y = 0;
+
+  const motionEnergy = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1);
+  const hurtEnergy = player.hurtTimer > 0 ? 0.5 : 0;
+  for (const child of fighter.clothPieces ?? []) {
+    applyClothWind(child, elapsed, WIND.gust * 0.55 + motionEnergy * 0.85 + hurtEnergy, {
+      speed: 3.6 + motionEnergy * 2.2,
+      amplitude: (child.userData.amplitude ?? 0.03) * 1.7,
+      waveLength: 2.3,
+      billow: 0.08 + motionEnergy * 0.22,
+      phase: child.userData.phase ?? 0,
+    });
+  }
+}
+
+function updateCamera(dt) {
+  const midpointX = (players[0].x + players[1].x) * 0.5;
+  const spread = Math.abs(players[0].x - players[1].x);
+  const maxJump = Math.max(players[0].y, players[1].y);
+  const aggressor =
+    players[0].attack && !players[1].attack ? players[0] : players[1].attack && !players[0].attack ? players[1] : null;
+  matchState.director.koTime = Math.max(0, matchState.director.koTime - dt);
+
+  const impactWeight =
+    matchState.impact.timeLeft > 0
+      ? clamp(matchState.impact.timeLeft / IMPACT_EFFECT_TIME, 0, 1) * matchState.impact.strength
+      : 0;
+  const cameraImpactWeight = impactWeight * 0.14;
+  const koProgress = matchState.isOver ? clamp((1.9 - matchState.director.koTime) / 1.9, 0, 1) : 0;
+  const koPush = easeOutQuad(koProgress);
+  const bodyHitProgress =
+    matchState.impact.kind === "body" && matchState.impact.timeLeft > 0
+      ? 1 - clamp(matchState.impact.timeLeft / IMPACT_EFFECT_TIME, 0, 1)
+      : 1;
+  const hitPunch =
+    matchState.impact.kind === "body"
+      ? phasePulse(bodyHitProgress, 0, 0.12, 0.46) * matchState.impact.strength * matchState.spectacleLevel
+      : 0;
+  const closeDuelWeight = clamp((3.8 - spread) / 3.8, 0, 1);
+  const mobileWeight = clamp((820 - window.innerWidth) / 460, 0, 1);
+
+  const inCameraAction = Boolean(
+    players[0].attack ||
+      players[1].attack ||
+      players[0].hurtTimer > 0 ||
+      players[1].hurtTimer > 0 ||
+      players[0].blockTimer > 0 ||
+      players[1].blockTimer > 0 ||
+      players[0].reactionTimer > 0 ||
+      players[1].reactionTimer > 0 ||
+      players[0].y > 0.12 ||
+      players[1].y > 0.12,
+  );
+  const neutralTarget = matchState.fightStarted && !matchState.isOver && !inCameraAction && impactWeight <= 0.01 ? 1 : 0;
+  cameraDirector.neutralBlend = damp(
+    cameraDirector.neutralBlend,
+    neutralTarget,
+    neutralTarget > cameraDirector.neutralBlend ? 0.018 : 0.12,
+  );
+
+  const swayTime = clock.getElapsed();
+  const neutralEase = smoothstep(0, 1, cameraDirector.neutralBlend);
+  const neutralFrameScale = 1 - mobileWeight * 0.55;
+  const microHandheldX = (Math.sin(swayTime * 0.43) * 0.07 + Math.sin(swayTime * 1.27) * 0.025) * 0.42;
+  const microHandheldY = (Math.sin(swayTime * 0.61 + 1.4) * 0.045 + Math.sin(swayTime * 1.73) * 0.015) * 0.42;
+  const neutralOrbitX = Math.sin(swayTime * 0.62 + 0.4) * 0.38 * neutralEase * neutralFrameScale;
+  const neutralBreathY = Math.sin(swayTime * 0.37 + 0.9) * 0.045 * neutralEase * neutralFrameScale;
+  const neutralBreathZ = Math.sin(swayTime * 0.48 - 0.7) * 0.34 * neutralEase * neutralFrameScale;
+  const neutralLookX = -neutralOrbitX * 0.12;
+  const koOrbit = matchState.isOver ? Math.sin(koProgress * Math.PI * 0.82) * 0.82 * koPush : 0;
+
+  const railX = clamp(midpointX * 0.18, -GAME.cameraRailMaxX, GAME.cameraRailMaxX);
+  const desiredX = railX + microHandheldX + neutralOrbitX + koOrbit;
+  const desiredY = 8.2 + microHandheldY + neutralBreathY + maxJump * 0.16 - Math.max(0, 2.8 - spread) * 0.025 + koPush * 0.42 + mobileWeight * 0.52;
+  const desiredZ = 21.2 + spread * 0.16 + neutralBreathZ - cameraImpactWeight * 0.08 - hitPunch * 0.34 - koPush * 1.45 + mobileWeight * 8.5;
+  const baseLookX = clamp(
+    midpointX * 0.08 + (aggressor ? aggressor.facing * 0.18 : 0) + neutralLookX,
+    -GAME.cameraLookMaxX,
+    GAME.cameraLookMaxX,
+  );
+  const baseLookY = 3.25 + maxJump * 0.12 + neutralBreathY * 0.35 + mobileWeight * 0.14;
+  const baseLookZ = -2.9 - Math.max(0, 2 - spread) * 0.08 - neutralBreathZ * 0.18;
+  const impactLookBlend = clamp(cameraImpactWeight * 0.16, 0, 0.055);
+  const desiredLookX = mix(baseLookX, matchState.impact.position.x, impactLookBlend);
+  const desiredLookY = mix(baseLookY, matchState.impact.position.y, impactLookBlend * 0.7);
+  const desiredLookZ = mix(baseLookZ, matchState.impact.position.z - 0.22, impactLookBlend);
+
+  camera.position.x = damp(camera.position.x, desiredX, 0.08);
+  camera.position.y = damp(camera.position.y, desiredY, 0.08);
+  camera.position.z = damp(camera.position.z, desiredZ, 0.08);
+  camera.fov = damp(camera.fov, 42 - closeDuelWeight * 1.4 - hitPunch * 1.9 - koPush * 2.2 + mobileWeight * 10.5, 0.12);
+  camera.updateProjectionMatrix();
+
+  matchState.director.shakeTime = Math.max(0, matchState.director.shakeTime - dt);
+  const shakeProgress =
+    matchState.director.shakeDuration > 0
+      ? clamp(matchState.director.shakeTime / matchState.director.shakeDuration, 0, 1)
+      : 0;
+  const impactJolt =
+    matchState.impact.timeLeft > 0
+      ? matchState.impact.strength * (matchState.impact.kind === "body" ? 0.052 : 0.022) * matchState.spectacleLevel
+      : 0;
+  const shakeJolt = Math.pow(shakeProgress, 1.45) * matchState.director.shakeStrength;
+  if (shakeProgress <= 0) {
+    matchState.director.shakeStrength = 0;
+  }
+  const joltStrength = impactJolt + shakeJolt;
+  tempJolt.set(
+    (Math.sin(clock.getElapsed() * 58) * 0.56 + matchState.director.shakeDirection * 0.44) * joltStrength,
+    Math.cos(clock.getElapsed() * 43) * joltStrength * 0.38,
+    Math.sin(clock.getElapsed() * 37 + 0.3) * joltStrength * 0.5,
+  );
+  camera.position.add(tempJolt);
+  camera.lookAt(desiredLookX, desiredLookY, desiredLookZ);
+  camera.position.sub(tempJolt);
+}
+
+function updateHUD() {
+  applyHealthUI(players[0], p1HealthBar, p1HealthText, p1HealthGhostEl);
+  applyHealthUI(players[1], p2HealthBar, p2HealthText, p2HealthGhostEl);
+  syncModelLine(players[0], p1ModelTextEl, p1PanelEl);
+  syncModelLine(players[1], p2ModelTextEl, p2PanelEl);
+  syncPlanReadout(players[0], p1PlanTextEl, p1ReadTextEl);
+  syncPlanReadout(players[1], p2PlanTextEl, p2ReadTextEl);
+  p1DecisionTextEl.textContent = `Decision: ${formatActionLabel(players[0].ai.lastAction)}`;
+  p2DecisionTextEl.textContent = `Decision: ${formatActionLabel(players[1].ai.lastAction)}`;
+  p1StatusTextEl.textContent = formatStatusLine(players[0]);
+  p2StatusTextEl.textContent = formatStatusLine(players[1]);
+
+  const time = clock.getElapsed();
+  if (matchState.combo.owner && matchState.combo.expiresAt > time) {
+    comboMeterEl.textContent = `${matchState.combo.owner.toUpperCase()} x${matchState.combo.count}`;
+  } else {
+    comboMeterEl.textContent = "None";
+  }
+
+  const totalHealth = players[0].health + players[1].health;
+  const intensity = 74 + Math.round((1 - totalHealth / (GAME.maxHealth * 2)) * 24 * matchState.spectacleLevel);
+  crowdPulseEl.textContent = `${clamp(intensity, 74, 99)}% roaring`;
+  updateOpeningBoard();
+  updateRoundNarrative();
+}
+
+function animate(timestamp) {
+  clock.update(timestamp);
+  const dt = Math.min(Math.max(clock.getDelta(), 0), 0.033);
+  const elapsed = clock.getElapsed();
+  const nowMs = performance.now();
+  const hitStopped = matchState.director.hitStopTime > 0;
+  const koWeight = matchState.director.koTime > 0 ? clamp(matchState.director.koTime / 1.9, 0, 1) : 0;
+  const slowMoScale = matchState.isOver && koWeight > 0 ? mix(1, 0.3, easeOutQuad(koWeight)) : 1;
+  const simDt = hitStopped ? 0 : dt * slowMoScale;
+  const fxDt = hitStopped ? dt * 0.18 : dt * slowMoScale;
+  matchState.director.hitStopTime = Math.max(0, matchState.director.hitStopTime - dt);
+
+  if (matchState.isOver && matchState.autoRestartAt > 0 && nowMs >= matchState.autoRestartAt) {
+    resetMatch();
+  }
+
+  updateAmbient(dt, elapsed);
+
+  if (!hitStopped) {
+    updateAiControllers(elapsed, nowMs);
+    forceCloseRangeExchange(nowMs);
+  }
+
+  updatePlayerPhysics(players[0], players[1], simDt);
+  updatePlayerPhysics(players[1], players[0], simDt);
+  resolvePlayerSpacing(players[0], players[1], simDt);
+  players[0].facing = facingFor(players[0], players[1]);
+  players[1].facing = facingFor(players[1], players[0]);
+
+  if (duelBeatIndex(nowMs) % 2 === 0) {
+    updateAttackState(players[0], players[1], simDt);
+    updateAttackState(players[1], players[0], simDt);
+  } else {
+    updateAttackState(players[1], players[0], simDt);
+    updateAttackState(players[0], players[1], simDt);
+  }
+
+  animatePlayer(players[0], players[1], elapsed, simDt);
+  animatePlayer(players[1], players[0], elapsed, simDt);
+
+  {
+    const _fsM = new THREE.Matrix4();
+    const _fsQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    const _fsP = new THREE.Vector3();
+    const _fsS = new THREE.Vector3();
+    for (let pi = 0; pi < 2; pi += 1) {
+      const pl = players[pi];
+      const lp = clamp(pl.landImpact, 0, 1.25);
+      const airScale = clamp(1.0 - pl.y * 0.55 + lp * 0.12, 0.4, 1.0);
+      const groundY = GAME.sandSurfaceY + 0.002;
+      const footOffsets = [
+        { dx: pl.facing * -0.28, dz: -0.18 },
+        { dx: pl.facing * 0.28, dz: 0.18 },
+      ];
+      for (let fi = 0; fi < 2; fi += 1) {
+        const fo = footOffsets[fi];
+        _fsP.set(pl.x + fo.dx, groundY, pl.z + fo.dz);
+        _fsS.set(0.42 * airScale, 0.22 * airScale, 1);
+        _fsM.compose(_fsP, _fsQ, _fsS);
+        footShadows.setMatrixAt(pi * 2 + fi, _fsM);
+      }
+    }
+    footShadows.instanceMatrix.needsUpdate = true;
+  }
+
+  updateGroundPuffs(groundPuffs, fxDt);
+  updateSandMarks(sandMarks, dt);
+  updateImpactEffects(fxDt);
+  updateDamagePopups(dt);
+  updateCamera(dt);
+  updateHUD();
+
+  if (gradePass) {
+    gradePass.uniforms.time.value = elapsed;
+  }
+  if (composer) {
+    composer.render();
+  } else {
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(animate);
+}
+
+function onResize() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, sceneQuality.pixelRatioMax));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) {
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
+  if (bloomPass) {
+    bloomPass.setSize(window.innerWidth, window.innerHeight);
+  }
+}
+
+hypeButton.addEventListener("click", () => {
+  matchState.spectacleLevel = matchState.spectacleLevel > 1.3 ? 1 : 1.65;
+  hypeButton.textContent = matchState.spectacleLevel > 1.3 ? "Calm Crowd" : "Boost Crowd";
+});
+
+restartButton.addEventListener("click", () => {
+  resetMatch({ startFight: matchState.assetsReady || matchState.assetStatus === "fallback" });
+});
+
+window.addEventListener("resize", onResize);
+
+if (document.fonts?.load) {
+  // Kick off the Cinzel webfont load alongside the scene asset load so the
+  // canvas-drawn damage popups (drawPopupText) pick it up once ready.
+  document.fonts.load("900 60px Cinzel");
+}
+
+async function prepareVisualsAndStartFight() {
+  resetMatch({ startFight: false });
+  const upgraded = await enhanceVisualsWithAssets(players, sceneObjects);
+  matchState.assetsReady = upgraded;
+  matchState.assetStatus = upgraded ? "ready" : "fallback";
+  resetMatch({ startFight: true });
+}
+
+void prepareVisualsAndStartFight();
+animate();

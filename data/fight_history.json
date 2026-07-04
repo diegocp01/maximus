@@ -1,0 +1,397 @@
+{
+  "timezone": "America/New_York",
+  "updatedAtEt": "2026-05-07 06:22:27 PM EDT",
+  "fightCount": 10,
+  "fights": [
+    {
+      "fightNumber": 1,
+      "fightDateTimeEt": "2026-03-30 07:53:48 PM EDT",
+      "fightStartedEt": "2026-03-30 07:53:38 PM EDT",
+      "fightFinishedEt": "2026-03-30 07:53:48 PM EDT",
+      "durationSeconds": 10.898,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 2,
+      "fightDateTimeEt": "2026-03-30 07:54:00 PM EDT",
+      "fightStartedEt": "2026-03-30 07:53:52 PM EDT",
+      "fightFinishedEt": "2026-03-30 07:54:00 PM EDT",
+      "durationSeconds": 7.966,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 3,
+      "fightDateTimeEt": "2026-03-30 07:54:12 PM EDT",
+      "fightStartedEt": "2026-03-30 07:54:04 PM EDT",
+      "fightFinishedEt": "2026-03-30 07:54:12 PM EDT",
+      "durationSeconds": 8.052,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 4,
+      "fightDateTimeEt": "2026-03-31 08:35:34 AM EDT",
+      "fightStartedEt": "2026-03-30 07:54:16 PM EDT",
+      "fightFinishedEt": "2026-03-31 08:35:34 AM EDT",
+      "durationSeconds": 3561.86,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 5,
+      "fightDateTimeEt": "2026-03-31 08:35:46 AM EDT",
+      "fightStartedEt": "2026-03-31 08:35:38 AM EDT",
+      "fightFinishedEt": "2026-03-31 08:35:46 AM EDT",
+      "durationSeconds": 7.98,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 6,
+      "fightDateTimeEt": "2026-03-31 08:35:58 AM EDT",
+      "fightStartedEt": "2026-03-31 08:35:50 AM EDT",
+      "fightFinishedEt": "2026-03-31 08:35:58 AM EDT",
+      "durationSeconds": 7.934,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 7,
+      "fightDateTimeEt": "2026-03-31 08:36:10 AM EDT",
+      "fightStartedEt": "2026-03-31 08:36:02 AM EDT",
+      "fightFinishedEt": "2026-03-31 08:36:10 AM EDT",
+      "durationSeconds": 7.95,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 8,
+      "fightDateTimeEt": "2026-03-31 08:36:22 AM EDT",
+      "fightStartedEt": "2026-03-31 08:36:14 AM EDT",
+      "fightFinishedEt": "2026-03-31 08:36:22 AM EDT",
+      "durationSeconds": 7.984,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-3-5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": false
+        }
+      }
+    },
+    {
+      "fightNumber": 9,
+      "fightDateTimeEt": "2026-05-07 05:46:29 PM EDT",
+      "fightStartedEt": "2026-05-07 05:40:15 PM EDT",
+      "fightFinishedEt": "2026-05-07 05:46:29 PM EDT",
+      "durationSeconds": 374.027,
+      "winnerId": "p1",
+      "winner": {
+        "fighterId": "p1",
+        "provider": "openai",
+        "label": "OpenAI",
+        "displayName": "OpenAI Legion",
+        "model": "gpt-5.4-nano",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5.4-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-4.5-haiku-20241022",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        }
+      }
+    },
+    {
+      "fightNumber": 10,
+      "fightDateTimeEt": "2026-05-07 06:22:27 PM EDT",
+      "fightStartedEt": "2026-05-07 06:15:46 PM EDT",
+      "fightFinishedEt": "2026-05-07 06:22:27 PM EDT",
+      "durationSeconds": 400.792,
+      "winnerId": "p2",
+      "winner": {
+        "fighterId": "p2",
+        "provider": "anthropic",
+        "label": "Claude",
+        "displayName": "Claude Vanguard",
+        "model": "claude-haiku-4-5-20251001",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5.4-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-haiku-4-5-20251001",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        }
+      }
+    }
+  ]
+}

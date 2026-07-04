@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="head" cx="0.42" cy="0.36" r="0.85">
+      <stop offset="0" stop-color="#e9c49c"/>
+      <stop offset="0.7" stop-color="#cfa176"/>
+      <stop offset="1" stop-color="#9c7350"/>
+    </radialGradient>
+    <radialGradient id="headDark" cx="0.42" cy="0.36" r="0.85">
+      <stop offset="0" stop-color="#c99a6c"/>
+      <stop offset="0.7" stop-color="#a9764f"/>
+      <stop offset="1" stop-color="#7a5236"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" fill="transparent"/>
+
+  <!-- back-row peekers: partially hidden, read as depth behind the front row -->
+  <g opacity="0.92">
+    <rect x="28" y="68" width="34" height="66" rx="15" fill="#6f6b3f"/>
+    <circle cx="45" cy="54" r="14" fill="url(#head)"/>
+    <path d="M 32 52 A 14 14 0 0 1 58 52 L 55 41 A 14 12 0 0 0 35 41 Z" fill="#4a3424"/>
+  </g>
+  <g opacity="0.92">
+    <rect x="155" y="64" width="32" height="62" rx="14" fill="#8c4a30"/>
+    <circle cx="171" cy="50" r="13" fill="url(#headDark)"/>
+    <path d="M 159 48 A 13 13 0 0 1 183 48 L 180 38 A 13 11 0 0 0 162 38 Z" fill="#6e6258"/>
+  </g>
+
+  <!-- front row: six overlapping figures, packed shoulder to shoulder -->
+  <g>
+    <rect x="1" y="96" width="46" height="94" rx="20" fill="#c9a76c"/>
+    <rect x="-4" y="106" width="11" height="48" rx="5" fill="#b3925c" opacity="0.85"/>
+    <rect x="38" y="104" width="11" height="50" rx="5" fill="#b3925c" opacity="0.85"/>
+    <circle cx="24" cy="80" r="17" fill="url(#head)"/>
+    <path d="M 7 78 A 17 17 0 0 1 41 78 L 37 66 A 17 14 0 0 0 11 66 Z" fill="#241710"/>
+  </g>
+
+  <g>
+    <rect x="43" y="84" width="50" height="102" rx="21" fill="#e2d5b8"/>
+    <rect x="37" y="96" width="12" height="52" rx="6" fill="#c9bb98" opacity="0.85"/>
+    <circle cx="66" cy="68" r="19" fill="url(#head)"/>
+    <path d="M 47 66 A 19 19 0 0 1 85 66 L 81 53 A 19 15 0 0 0 51 53 Z" fill="#4a3424"/>
+    <rect x="86" y="66" width="13" height="46" rx="6" fill="#e2d5b8" transform="rotate(-52 92 89)"/>
+  </g>
+
+  <g>
+    <rect x="87" y="102" width="42" height="88" rx="19" fill="#b96a4a"/>
+    <rect x="82" y="112" width="10" height="44" rx="5" fill="#a05a3c" opacity="0.85"/>
+    <rect x="121" y="110" width="10" height="46" rx="5" fill="#a05a3c" opacity="0.85"/>
+    <circle cx="108" cy="86" r="16" fill="url(#headDark)"/>
+    <path d="M 92 84 A 16 16 0 0 1 124 84 L 120 73 A 16 13 0 0 0 96 73 Z" fill="#241710"/>
+  </g>
+
+  <g>
+    <rect x="129" y="80" width="52" height="106" rx="22" fill="#8a874f"/>
+    <rect x="169" y="92" width="12" height="54" rx="6" fill="#75733f" opacity="0.85"/>
+    <circle cx="150" cy="64" r="20" fill="url(#head)"/>
+    <path d="M 130 62 A 20 20 0 0 1 170 62 L 166 48 A 20 16 0 0 0 134 48 Z" fill="#55432c"/>
+    <rect x="106" y="60" width="13" height="48" rx="6" fill="#8a874f" transform="rotate(48 112 84)"/>
+  </g>
+
+  <g>
+    <rect x="172" y="98" width="44" height="92" rx="20" fill="#b98b52"/>
+    <rect x="167" y="108" width="10" height="46" rx="5" fill="#a37944" opacity="0.85"/>
+    <rect x="207" y="106" width="10" height="48" rx="5" fill="#a37944" opacity="0.85"/>
+    <circle cx="194" cy="82" r="17" fill="url(#head)"/>
+    <path d="M 177 80 A 17 17 0 0 1 211 80 L 207 68 A 17 14 0 0 0 181 68 Z" fill="#6e6258"/>
+  </g>
+
+  <g>
+    <rect x="214" y="90" width="44" height="98" rx="20" fill="#8c4a30"/>
+    <rect x="209" y="100" width="10" height="48" rx="5" fill="#793e29" opacity="0.85"/>
+    <circle cx="236" cy="74" r="18" fill="url(#headDark)"/>
+    <path d="M 218 72 A 18 18 0 0 1 254 72 L 250 59 A 18 15 0 0 0 222 59 Z" fill="#8a5a34"/>
+  </g>
+</svg>

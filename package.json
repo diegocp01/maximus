@@ -1,0 +1,11 @@
+{
+  "scripts": {
+    "assets": "node scripts/generate_assets.mjs",
+    "check:js": "node --check static/app.js",
+    "check:visual": "node scripts/visual_check.mjs",
+    "verify": "npm run assets && npm run check:js"
+  },
+  "dependencies": {
+    "three": "^0.183.2"
+  }
+}
