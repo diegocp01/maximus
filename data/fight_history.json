@@ -1,7 +1,7 @@
 {
   "timezone": "America/New_York",
-  "updatedAtEt": "2026-05-07 06:22:27 PM EDT",
-  "fightCount": 10,
+  "updatedAtEt": "2026-07-03 09:54:54 PM EDT",
+  "fightCount": 11,
   "fights": [
     {
       "fightNumber": 1,
@@ -390,6 +390,57 @@
           "reasoning": false,
           "reasoningEffort": null,
           "configured": true
+        }
+      }
+    },
+    {
+      "fightNumber": 11,
+      "fightDateTimeEt": "2026-07-03 09:54:54 PM EDT",
+      "fightStartedEt": "2026-07-03 09:53:34 PM EDT",
+      "fightFinishedEt": "2026-07-03 09:54:54 PM EDT",
+      "durationSeconds": 80.282,
+      "winnerId": "p2",
+      "winner": {
+        "fighterId": "p2",
+        "provider": "anthropic",
+        "label": "Claude",
+        "displayName": "Claude Vanguard",
+        "model": "claude-haiku-4-5-20251001",
+        "reasoning": false,
+        "reasoningEffort": null
+      },
+      "fighters": {
+        "p1": {
+          "fighterId": "p1",
+          "provider": "openai",
+          "label": "OpenAI",
+          "displayName": "OpenAI Legion",
+          "model": "gpt-5.4-nano",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        },
+        "p2": {
+          "fighterId": "p2",
+          "provider": "anthropic",
+          "label": "Claude",
+          "displayName": "Claude Vanguard",
+          "model": "claude-haiku-4-5-20251001",
+          "reasoning": false,
+          "reasoningEffort": null,
+          "configured": true
+        }
+      },
+      "readStats": {
+        "p1": {
+          "correct": 5,
+          "total": 47,
+          "accuracy": 0.106
+        },
+        "p2": {
+          "correct": 17,
+          "total": 47,
+          "accuracy": 0.362
         }
       }
     }

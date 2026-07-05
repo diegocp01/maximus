@@ -1625,26 +1625,58 @@ function latheFromProfile(points, segments = 28) {
   );
 }
 
+function pectoralPlaneGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.16, 0.085);
+  shape.lineTo(0.075, 0.11);
+  shape.lineTo(0.185, 0.035);
+  shape.quadraticCurveTo(0.15, -0.08, 0.015, -0.11);
+  shape.lineTo(-0.165, -0.058);
+  shape.quadraticCurveTo(-0.19, 0.015, -0.16, 0.085);
+
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelSize: 0.008,
+    bevelThickness: 0.005,
+    bevelSegments: 2,
+    curveSegments: 6,
+    steps: 1,
+  });
+  geometry.center();
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 // Rounded human foot/caliga footprint. Shape axes are x = heel-to-toe length
 // and y = lateral width; extrusion depth becomes vertical height below.
-function buildFootprintShape({ length = 0.72, heelWidth = 0.13, waistWidth = 0.15, ballWidth = 0.24, toeWidth = 0.2 } = {}) {
+function buildFootprintShape({
+  length = 0.72,
+  heelWidth = 0.13,
+  waistWidth = 0.15,
+  ballWidth = 0.24,
+  toeWidth = 0.2,
+  medialSide = 1,
+} = {}) {
   const heelX = -length * 0.44;
   const toeX = length * 0.56;
+  const sideWidth = (width, side, medialBoost = 1.12, lateralTrim = 0.88) =>
+    width * (side === medialSide ? medialBoost : lateralTrim);
   const points = [
-    [heelX, -heelWidth * 0.2],
-    [heelX + length * 0.05, -heelWidth * 0.5],
-    [heelX + length * 0.22, -waistWidth * 0.5],
-    [heelX + length * 0.45, -waistWidth * 0.46],
-    [heelX + length * 0.68, -ballWidth * 0.5],
-    [toeX - length * 0.07, -toeWidth * 0.48],
-    [toeX, -toeWidth * 0.24],
+    [heelX - length * 0.015, -heelWidth * 0.08],
+    [heelX + length * 0.04, -sideWidth(heelWidth, -1, 1.02, 0.92) * 0.5],
+    [heelX + length * 0.2, -sideWidth(waistWidth, -1, 0.98, 0.68) * 0.5],
+    [heelX + length * 0.43, -sideWidth(waistWidth, -1, 1.02, 0.78) * 0.48],
+    [heelX + length * 0.68, -sideWidth(ballWidth, -1, 1.05, 0.92) * 0.5],
+    [toeX - length * 0.09, -sideWidth(toeWidth, -1, 0.98, 0.78) * 0.48],
+    [toeX, -sideWidth(toeWidth, -1, 0.9, 0.64) * 0.22],
     [toeX + length * 0.015, 0],
-    [toeX, toeWidth * 0.24],
-    [toeX - length * 0.07, toeWidth * 0.48],
-    [heelX + length * 0.68, ballWidth * 0.5],
-    [heelX + length * 0.45, waistWidth * 0.46],
-    [heelX + length * 0.22, waistWidth * 0.5],
-    [heelX + length * 0.05, heelWidth * 0.5],
+    [toeX - length * 0.005, sideWidth(toeWidth, 1, 0.9, 0.64) * 0.22],
+    [toeX - length * 0.065, sideWidth(toeWidth, 1, 0.98, 0.78) * 0.5],
+    [heelX + length * 0.69, sideWidth(ballWidth, 1, 1.05, 0.92) * 0.52],
+    [heelX + length * 0.45, sideWidth(waistWidth, 1, 1.02, 0.78) * 0.44],
+    [heelX + length * 0.21, sideWidth(waistWidth, 1, 0.98, 0.68) * 0.5],
+    [heelX + length * 0.045, sideWidth(heelWidth, 1, 1.02, 0.92) * 0.5],
   ];
 
   const shape = new THREE.Shape();
@@ -1674,7 +1706,7 @@ function createFighterAsset() {
   const root = new THREE.Group();
   root.name = "fighterRoot";
   scene.add(root);
-  const diagnosticStickLegs = true;
+  const diagnosticStickLegs = false;
 
   // --- materials (names are load-bearing: app.js re-themes them) -----------
   const skin = createNamedMaterial(
@@ -1713,6 +1745,11 @@ function createFighterAsset() {
     "mat_dark_metal",
   );
   const faceShadow = createNamedMaterial("MeshBasicMaterial", { color: 0x16100c }, "mat_face_void");
+  const muscleShadow = createNamedMaterial(
+    "MeshStandardMaterial",
+    { color: 0x6d3d28, roughness: 0.78, metalness: 0.0 },
+    "mat_muscle_shadow",
+  );
 
   // --- skeleton groups ------------------------------------------------------
   const torso = new THREE.Group();
@@ -1731,48 +1768,97 @@ function createFighterAsset() {
   spineRig.rotation.set(...STANCE.spineRig);
   torso.add(spineRig);
 
-  // --- plain steel cuirass over the torso -----------------------------------
+  // --- bare muscular torso --------------------------------------------------
   const chestCore = addMesh(
     spineRig,
     latheFromProfile([
-      [0.315, -0.34],
-      [0.345, -0.18],
-      [0.35, 0.08],
-      [0.37, 0.36],
-      [0.382, 0.64],
-      [0.36, 0.9],
-      [0.31, 1.04],
-      [0.175, 1.1],
+      [0.305, -0.34],
+      [0.34, -0.2],
+      [0.355, 0.14],
+      [0.372, 0.52],
+      [0.365, 0.78],
+      [0.325, 1.02],
+      [0.17, 1.1],
     ]),
-    armor,
-    { name: "cuirassCore", scale: [1, 1, 0.66] },
+    skin,
+    { name: "bareTorsoCore", scale: [1.05, 1, 0.66] },
   );
   chestCore.geometry.computeVertexNormals();
 
   for (const sideSign of [-1, 1]) {
-    addMesh(spineRig, new THREE.SphereGeometry(0.14, 16, 12), armor, {
+    addMesh(spineRig, pectoralPlaneGeometry(), skin, {
+      name: sideSign > 0 ? "flatPectoralRight" : "flatPectoralLeft",
+      pos: [sideSign * 0.15, 0.65, 0.245],
+      rot: [0.07, sideSign * -0.08, sideSign * -0.12],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.018, 0.31, 0.012), muscleShadow, {
+      name: sideSign > 0 ? "sternumShadowRight" : "sternumShadowLeft",
+      pos: [sideSign * 0.03, 0.55, 0.268],
+      rot: [0.08, sideSign * -0.02, sideSign * 0.03],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.024, 0.34, 0.018), muscleShadow, {
+      name: sideSign > 0 ? "abdomenCutRight" : "abdomenCutLeft",
+      pos: [sideSign * 0.105, 0.16, 0.284],
+      rot: [0.08, sideSign * 0.12, sideSign * 0.08],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.22, 0.024, 0.018), muscleShadow, {
+      name: sideSign > 0 ? "pecUnderCutRight" : "pecUnderCutLeft",
+      pos: [sideSign * 0.16, 0.515, 0.278],
+      rot: [0.08, sideSign * -0.06, sideSign * -0.08],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.15, 0.018, 0.014), muscleShadow, {
+      name: sideSign > 0 ? "upperRibCutRight" : "upperRibCutLeft",
+      pos: [sideSign * 0.235, 0.405, 0.27],
+      rot: [0.08, sideSign * -0.14, sideSign * 0.45],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.13, 0.016, 0.014), muscleShadow, {
+      name: sideSign > 0 ? "lowerRibCutRight" : "lowerRibCutLeft",
+      pos: [sideSign * 0.22, 0.285, 0.278],
+      rot: [0.08, sideSign * -0.12, sideSign * 0.38],
+    });
+  }
+
+  for (let index = 0; index < 3; index += 1) {
+    addMesh(spineRig, new THREE.BoxGeometry(0.09, 0.075, 0.008), skin, {
+      name: `abPadLeft_${index}`,
+      pos: [-0.06, 0.34 - index * 0.15, 0.292],
+      rot: [0.08, 0.025, -0.02],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.09, 0.075, 0.008), skin, {
+      name: `abPadRight_${index}`,
+      pos: [0.06, 0.34 - index * 0.15, 0.292],
+      rot: [0.08, -0.025, 0.02],
+    });
+    addMesh(spineRig, new THREE.BoxGeometry(0.21, 0.018, 0.018), muscleShadow, {
+      name: `abPlateCut_${index}`,
+      pos: [0, 0.285 - index * 0.15, 0.306],
+      rot: [0.1, 0, 0],
+      scale: [1 - index * 0.08, 1, 1],
+    });
+  }
+  addMesh(spineRig, new THREE.BoxGeometry(0.018, 0.47, 0.018), muscleShadow, {
+    name: "abCenterLine",
+    pos: [0, 0.145, 0.314],
+    rot: [0.08, 0, 0],
+  });
+
+  for (const sideSign of [-1, 1]) {
+    addMesh(spineRig, new THREE.SphereGeometry(0.14, 16, 12), skin, {
       name: sideSign > 0 ? "trapRight" : "trapLeft",
       pos: [sideSign * 0.31, 0.98, -0.02],
       rot: [0, 0, sideSign * -0.5],
       scale: [1.65, 0.72, 0.95],
     });
-    // bronze shoulder straps tying the breast and back plates together
-    addMesh(spineRig, new THREE.BoxGeometry(0.13, 0.05, 0.4), bronze, {
-      name: sideSign > 0 ? "cuirassStrapRight" : "cuirassStrapLeft",
-      pos: [sideSign * 0.21, 1.02, 0.1],
-      rot: [-0.5, 0, sideSign * -0.08],
-    });
   }
 
-  // bronze trim at the neckline and waist hem
-  addMesh(spineRig, new THREE.TorusGeometry(0.205, 0.028, 8, 20), bronze, {
-    name: "cuirassNeckTrim",
+  addMesh(spineRig, new THREE.TorusGeometry(0.22, 0.018, 8, 20), leatherDark, {
+    name: "neckLeatherCord",
     pos: [0, 1.08, 0.01],
     rot: [Math.PI / 2, 0, 0],
-    scale: [1, 0.82, 1],
+    scale: [1, 0.86, 1],
   });
-  addMesh(spineRig, new THREE.TorusGeometry(0.345, 0.032, 8, 26), bronze, {
-    name: "cuirassWaistTrim",
+  addMesh(spineRig, new THREE.TorusGeometry(0.35, 0.034, 8, 26), leatherDark, {
+    name: "waistLeatherHarness",
     pos: [0, -0.3, 0],
     rot: [Math.PI / 2, 0, 0],
     scale: [1.02, 0.8, 1],
@@ -1838,6 +1924,34 @@ function createFighterAsset() {
     armor,
     { name: "helmFacePlate", pos: [0, 0.3, 0.055], scale: [1, 1, 1.06] },
   );
+  addMesh(helmetRig, new THREE.BoxGeometry(0.06, 0.42, 0.035), bronze, {
+    name: "helmetNasalRidge",
+    pos: [0, 0.34, 0.34],
+    rot: [0.06, 0, 0],
+  });
+  addMesh(helmetRig, new THREE.BoxGeometry(0.44, 0.038, 0.03), bronze, {
+    name: "helmetBrowBar",
+    pos: [0, 0.47, 0.335],
+    rot: [0.08, 0, 0],
+  });
+  const grilleRows = [
+    { y: 0.38, xs: [-0.12, -0.06, 0.06, 0.12], r: 0.024 },
+    { y: 0.32, xs: [-0.15, -0.09, -0.03, 0.03, 0.09, 0.15], r: 0.02 },
+    { y: 0.26, xs: [-0.12, -0.06, 0, 0.06, 0.12], r: 0.018 },
+  ];
+  for (const [rowIndex, row] of grilleRows.entries()) {
+    for (const [holeIndex, x] of row.xs.entries()) {
+      addMesh(helmetRig, new THREE.CircleGeometry(row.r, 10), faceShadow, {
+        name: `helmetBreathHole_${rowIndex}_${holeIndex}`,
+        pos: [x, row.y, 0.352],
+        rot: [0, 0, 0],
+      });
+      addMesh(helmetRig, new THREE.TorusGeometry(row.r, 0.0045, 5, 10), bronze, {
+        name: `helmetBreathHoleRim_${rowIndex}_${holeIndex}`,
+        pos: [x, row.y, 0.354],
+      });
+    }
+  }
   for (const sideSign of [-1, 1]) {
     addMesh(helmetRig, new THREE.TorusGeometry(0.082, 0.02, 8, 18), bronze, {
       name: sideSign > 0 ? "eyeGrilleRight" : "eyeGrilleLeft",
@@ -1907,39 +2021,44 @@ function createFighterAsset() {
   addMesh(pelvisRig, new THREE.SphereGeometry(0.4, 22, 16), cloth, {
     name: "hipWrap",
     pos: [0, -0.12, 0],
-    scale: [1.1, 0.8, 0.92],
+    scale: [1.08, 0.62, 0.9],
   });
-  addMesh(pelvisRig, new THREE.CylinderGeometry(0.43, 0.45, 0.24, 24, 1, true), leather, {
+  addMesh(pelvisRig, new THREE.CylinderGeometry(0.43, 0.45, 0.22, 24, 1, true), leatherDark, {
     name: "balteus",
     pos: [0, 0.08, 0],
     scale: [1.05, 1, 0.88],
   });
-  for (let index = 0; index < 5; index += 1) {
-    const angle = -0.8 + index * 0.4;
-    addMesh(pelvisRig, new THREE.BoxGeometry(0.1, 0.18, 0.03), bronze, {
+  for (let index = 0; index < 9; index += 1) {
+    const angle = -1.1 + index * 0.275;
+    addMesh(pelvisRig, new THREE.BoxGeometry(0.095, 0.16, 0.032), bronze, {
       name: `balteusPlate_${index}`,
       pos: [Math.sin(angle) * 0.46, 0.08, Math.cos(angle) * 0.4],
       rot: [0, angle, 0],
     });
+    addMesh(pelvisRig, new THREE.SphereGeometry(0.024, 8, 6), bronze, {
+      name: `balteusCoin_${index}`,
+      pos: [Math.sin(angle) * 0.5, -0.07, Math.cos(angle) * 0.43],
+      scale: [1, 1, 0.35],
+    });
   }
-  for (let index = 0; index < 12; index += 1) {
-    const angle = -2.1 + (index * 4.2) / 11;
-    const length = diagnosticStickLegs ? 0.035 : index % 2 === 0 ? 0.2 : 0.16;
-    addMesh(pelvisRig, new THREE.BoxGeometry(0.095, length, 0.024), index % 3 === 1 ? cloth : leather, {
+  for (let index = 0; index < 15; index += 1) {
+    const angle = -2.25 + (index * 4.5) / 14;
+    const length = diagnosticStickLegs ? 0.035 : index % 2 === 0 ? 0.48 : 0.4;
+    addMesh(pelvisRig, new THREE.PlaneGeometry(0.12, length, 2, 8), cloth, {
       name: `pteruges_${index}`,
-      pos: [Math.sin(angle) * 0.43, -0.28 - length * 0.5 + 0.06, Math.cos(angle) * 0.37],
+      pos: [Math.sin(angle) * 0.43, -0.24 - length * 0.5 + 0.06, Math.cos(angle) * 0.37],
       rot: [Math.cos(angle) * 0.08, angle, Math.sin(angle) * -0.06],
     });
   }
 
   // --- TASK C: pteruges studs (top) + leather tips (bottom) -----------------
-  for (let index = 0; index < 12; index += 1) {
-    const angle = -2.1 + (index * 4.2) / 11;
-    const length = diagnosticStickLegs ? 0.035 : index % 2 === 0 ? 0.2 : 0.16;
+  for (let index = 0; index < 15; index += 1) {
+    const angle = -2.25 + (index * 4.5) / 14;
+    const length = diagnosticStickLegs ? 0.035 : index % 2 === 0 ? 0.48 : 0.4;
     const baseX = Math.sin(angle) * 0.43;
     const baseZ = Math.cos(angle) * 0.37;
     // stud at the top edge of the strap (centre Y of strap + length/2 - small offset inward)
-    const studY = -0.28 - length * 0.5 + 0.06 + length * 0.5 - 0.018;
+    const studY = -0.24 - length * 0.5 + 0.06 + length * 0.5 - 0.018;
     // outward normal offset so stud sits on the front face (0.024/2 + radius)
     const studOffX = Math.sin(angle) * (0.43 + 0.016);
     const studOffZ = Math.cos(angle) * (0.37 + 0.016);
@@ -1949,7 +2068,7 @@ function createFighterAsset() {
       rot: [Math.cos(angle) * 0.08, angle, Math.sin(angle) * -0.06],
     });
     // leather tip at the bottom of the strap
-    const tipY = -0.28 - length * 0.5 + 0.06 - length * 0.5 + 0.0075;
+    const tipY = -0.24 - length * 0.5 + 0.06 - length * 0.5 + 0.0075;
     addMesh(pelvisRig, new THREE.BoxGeometry(0.095, 0.015, 0.024), leatherDark, {
       name: `pterugesTip_${index}`,
       pos: [baseX, tipY, baseZ],
@@ -1964,7 +2083,7 @@ function createFighterAsset() {
   swordArm.rotation.set(...STANCE.swordArm);
   spineRig.add(swordArm);
 
-  addMesh(swordArm, new THREE.SphereGeometry(0.165, 18, 14), leather, {
+  addMesh(swordArm, new THREE.SphereGeometry(0.165, 18, 14), skin, {
     name: "swordDeltoid",
     pos: [0.02, -0.05, 0],
     scale: [1.16, 1.28, 1.05],
@@ -1977,9 +2096,15 @@ function createFighterAsset() {
       rot: [0, angle, Math.sin(angle) * 0.2],
     });
   }
-  addMesh(swordArm, new THREE.CapsuleGeometry(0.122, 0.36, 6, 14), leather, {
+  addMesh(swordArm, new THREE.CapsuleGeometry(0.122, 0.36, 6, 14), skin, {
     name: "swordUpperArm",
     pos: [0, -0.33, 0],
+  });
+  addMesh(swordArm, new THREE.TorusGeometry(0.128, 0.018, 8, 16), leatherDark, {
+    name: "swordUpperArmBand",
+    pos: [0, -0.34, 0],
+    rot: [Math.PI / 2, 0, 0],
+    scale: [1, 0.86, 1],
   });
   for (let index = 0; index < 3; index += 1) {
     addMesh(swordArm, new THREE.CylinderGeometry(0.142 - index * 0.008, 0.148 - index * 0.008, 0.085, 16), armor, {
@@ -2004,8 +2129,8 @@ function createFighterAsset() {
   swordElbow.rotation.set(...STANCE.swordElbow);
   swordArm.add(swordElbow);
 
-  addMesh(swordElbow, new THREE.SphereGeometry(0.115, 14, 12), leather, { name: "swordElbowBall" });
-  addMesh(swordElbow, new THREE.CapsuleGeometry(0.098, 0.34, 6, 14), leather, {
+  addMesh(swordElbow, new THREE.SphereGeometry(0.115, 14, 12), skin, { name: "swordElbowBall" });
+  addMesh(swordElbow, new THREE.CapsuleGeometry(0.098, 0.34, 6, 14), skin, {
     name: "swordForearm",
     pos: [0, -0.28, 0],
   });
@@ -2099,6 +2224,19 @@ function createFighterAsset() {
     pos: [-0.02, -0.05, 0],
     scale: [1.16, 1.28, 1.05],
   });
+  addMesh(shieldArm, new THREE.SphereGeometry(0.2, 18, 12), armor, {
+    name: "referenceShoulderPauldron",
+    pos: [-0.045, -0.06, 0.04],
+    scale: [1.22, 0.42, 0.92],
+    rot: [0.22, 0, -0.08],
+  });
+  for (let plateIndex = 0; plateIndex < 3; plateIndex += 1) {
+    addMesh(shieldArm, new THREE.BoxGeometry(0.3 - plateIndex * 0.035, 0.035, 0.11), bronze, {
+      name: `pauldronLayer_${plateIndex}`,
+      pos: [-0.02, -0.15 - plateIndex * 0.07, 0.12],
+      rot: [0.25, 0, -0.05],
+    });
+  }
   for (let index = 0; index < 4; index += 1) {
     const angle = 0.9 - index * 0.6;
     addMesh(shieldArm, new THREE.BoxGeometry(0.085, 0.22, 0.02), leather, {
@@ -2110,6 +2248,12 @@ function createFighterAsset() {
   addMesh(shieldArm, new THREE.CapsuleGeometry(0.125, 0.38, 6, 14), skin, {
     name: "shieldUpperArm",
     pos: [0, -0.33, 0],
+  });
+  addMesh(shieldArm, new THREE.TorusGeometry(0.13, 0.018, 8, 16), leatherDark, {
+    name: "shieldUpperArmBand",
+    pos: [0, -0.38, 0],
+    rot: [Math.PI / 2, 0, 0],
+    scale: [1, 0.86, 1],
   });
 
   const shieldElbow = new THREE.Group();
@@ -2123,10 +2267,12 @@ function createFighterAsset() {
     name: "shieldForearm",
     pos: [0, -0.28, 0],
   });
-  addMesh(shieldElbow, new THREE.CylinderGeometry(0.108, 0.115, 0.16, 14), leather, {
-    name: "shieldBracer",
-    pos: [0, -0.44, 0],
-  });
+  for (let index = 0; index < 3; index += 1) {
+    addMesh(shieldElbow, new THREE.CylinderGeometry(0.112 - index * 0.006, 0.118 - index * 0.006, 0.08, 14), armor, {
+      name: `shieldBracerPlate_${index}`,
+      pos: [0, -0.18 - index * 0.13, 0],
+    });
+  }
   addMesh(shieldElbow, new THREE.BoxGeometry(0.12, 0.15, 0.1), skin, {
     name: "shieldFist",
     pos: [0, -0.58, 0],
@@ -2175,8 +2321,8 @@ function createFighterAsset() {
 
   const shieldRect = new THREE.Group();
   shieldRect.name = "shieldRect";
-  shieldRect.position.set(0, -0.44, 0.14);
-  shieldRect.rotation.set(1.12, -0.3, 0);
+  shieldRect.position.set(-0.38, -0.44, 0.06);
+  shieldRect.rotation.set(1.08, -0.72, 0.03);
   shieldRect.scale.setScalar(0.95);
   shieldElbow.add(shieldRect);
 
@@ -2233,7 +2379,18 @@ function createFighterAsset() {
       addMesh(knee, new THREE.SphereGeometry(0.082, 12, 10), skin, {
         name: `${legName}KneeSimple`,
         pos: [0, 0, 0.025],
-        scale: [1.02, 0.72, 0.86],
+        scale: [1.22, 0.82, 1.02],
+      });
+      addMesh(knee, new THREE.SphereGeometry(0.058, 10, 8), skin, {
+        name: `${legName}PatellaSimple`,
+        pos: [0, 0.012, 0.086],
+        scale: [1.18, 0.58, 0.5],
+      });
+      addMesh(knee, new THREE.CapsuleGeometry(0.052, 0.16, 5, 10), skin, {
+        name: `${legName}KneeBackSimple`,
+        pos: [0, -0.035, -0.055],
+        rot: [Math.PI / 2, 0, 0],
+        scale: [0.9, 1, 0.72],
       });
 
       addMesh(knee, new THREE.CylinderGeometry(0.046, 0.06, 0.84, 10), skin, {
@@ -2312,10 +2469,38 @@ function createFighterAsset() {
     knee.rotation.set(...STANCE[kneeName]);
     leg.add(knee);
 
-    addMesh(knee, new THREE.SphereGeometry(0.09, 14, 10), skin, {
+    addMesh(knee, new THREE.CapsuleGeometry(0.085, 0.22, 6, 12), skin, {
+      name: `${legName}LowerThighKneeBridge`,
+      pos: [0, 0.11, 0.012],
+      scale: [1.08, 0.82, 0.96],
+    });
+    addMesh(knee, new THREE.SphereGeometry(0.112, 18, 12), skin, {
       name: `${legName}KneeBall`,
-      pos: [0, 0.01, 0.04],
-      scale: [1.1, 0.58, 0.82],
+      pos: [0, 0.01, 0.045],
+      scale: [1.2, 0.72, 1.0],
+    });
+    addMesh(knee, new THREE.SphereGeometry(0.076, 14, 10), skin, {
+      name: `${legName}Patella`,
+      pos: [0, 0.02, 0.142],
+      scale: [1.18, 0.56, 0.46],
+    });
+    for (const condyleSide of [-1, 1]) {
+      addMesh(knee, new THREE.SphereGeometry(0.052, 10, 8), skin, {
+        name: `${legName}KneeCondyle_${condyleSide > 0 ? "Outer" : "Inner"}`,
+        pos: [condyleSide * 0.085, 0.0, 0.045],
+        scale: [0.78, 0.58, 0.82],
+      });
+    }
+    addMesh(knee, new THREE.CapsuleGeometry(0.052, 0.22, 5, 10), skin, {
+      name: `${legName}KneeBackTendon`,
+      pos: [0, -0.03, -0.07],
+      rot: [Math.PI / 2, 0, 0],
+      scale: [0.95, 1, 0.72],
+    });
+    addMesh(knee, new THREE.CapsuleGeometry(0.064, 0.2, 5, 10), skin, {
+      name: `${legName}UpperCalfKneeBridge`,
+      pos: [0, -0.12, -0.005],
+      scale: [0.95, 0.84, 0.92],
     });
     addMesh(knee, new THREE.CapsuleGeometry(0.088, 0.58, 6, 14), skin, {
       name: `${legName}Calf`,
@@ -2324,16 +2509,25 @@ function createFighterAsset() {
     });
     addMesh(
       knee,
-      new THREE.CylinderGeometry(0.115, 0.096, 0.44, 14, 1, true, -1.0, 2.0),
+      new THREE.CylinderGeometry(0.13, 0.105, 0.68, 16, 1, true, -1.08, 2.16),
       armor,
-      { name: `${legName}Greave`, pos: [0, -0.34, 0.06] },
+      { name: `${legName}Greave`, pos: [0, -0.42, 0.065] },
     );
-    addMesh(knee, new THREE.BoxGeometry(0.18, 0.1, 0.04), armor, {
+    addMesh(knee, new THREE.BoxGeometry(0.2, 0.12, 0.05), armor, {
       name: `${legName}GreaveKnee`,
       pos: [0, -0.02, 0.14],
       rot: [0.18, 0, 0],
       scale: [1, 1, 1],
     });
+    for (let rivetIndex = 0; rivetIndex < 4; rivetIndex += 1) {
+      const rivetSide = rivetIndex % 2 === 0 ? -1 : 1;
+      const rivetRow = Math.floor(rivetIndex / 2);
+      addMesh(knee, new THREE.SphereGeometry(0.018, 7, 5), bronze, {
+        name: `${legName}GreaveRivet_${rivetIndex}`,
+        pos: [rivetSide * 0.085, -0.24 - rivetRow * 0.25, 0.145],
+        scale: [1, 1, 0.5],
+      });
+    }
 
     addMesh(knee, new THREE.CapsuleGeometry(0.048, 0.18, 5, 10), skin, {
       name: `${legName}AnkleBridge`,
@@ -2360,29 +2554,107 @@ function createFighterAsset() {
     foot.rotation.set(...STANCE[footName]);
     knee.add(foot);
 
-    // Reset after the failed detailed-toe attempts: use one compact, readable
-    // foot mass that overlaps the shin. This follows the supplied reference
-    // HTML's anatomical strategy: capsule limb -> ankle -> one foot object,
-    // not a vertical stump plus a separate flat decal.
+    const medialSide = -sideSign;
+    const footYaw = -0.88 + sideSign * 0.16;
+    const sandalRig = new THREE.Group();
+    sandalRig.name = `${legName}SandalRig`;
+    sandalRig.position.set(0.28, 0.085, 0);
+    sandalRig.rotation.y = footYaw;
+    foot.add(sandalRig);
+
+    // One aligned foot/sandal rig keeps the silhouette together. Earlier
+    // versions rotated the toes, sole, and straps independently, which made
+    // the foot read as loose broken pieces during animation.
     addMesh(
-      foot,
+      sandalRig,
       flatFootGeometry({
-        length: 0.98,
-        height: 0.16,
-        heelWidth: 0.22,
-        waistWidth: 0.22,
-        ballWidth: 0.43,
-        toeWidth: 0.37,
-        bevel: 0.025,
+        length: 0.74,
+        height: 0.105,
+        heelWidth: 0.16,
+        waistWidth: 0.145,
+        ballWidth: 0.315,
+        toeWidth: 0.255,
+        medialSide,
+        bevel: 0.018,
       }),
       skin,
       {
-        name: `${legName}UnifiedFoot`,
-        pos: [0.38, 0.095, 0],
-        rot: [0, -0.88 + sideSign * 0.16, 0],
-        scale: [1, 1, 1.08],
+        name: `${legName}BareFoot`,
+        pos: [0, 0, 0],
+        scale: [1, 1, 1.03],
       },
     );
+    addMesh(
+      sandalRig,
+      flatFootGeometry({
+        length: 0.79,
+        height: 0.028,
+        heelWidth: 0.18,
+        waistWidth: 0.16,
+        ballWidth: 0.34,
+        toeWidth: 0.275,
+        medialSide,
+        bevel: 0.007,
+      }),
+      leatherDark,
+      {
+        name: `${legName}SandalSole`,
+        pos: [0.005, -0.07, 0],
+        scale: [1.02, 1, 1.04],
+      },
+    );
+
+    addMesh(sandalRig, new THREE.SphereGeometry(0.102, 18, 10), skin, {
+      name: `${legName}Instep`,
+      pos: [-0.08, 0.032, medialSide * 0.018],
+      scale: [1.9, 0.26, 0.72],
+      rot: [0.03, 0, medialSide * -0.06],
+    });
+    addMesh(sandalRig, new THREE.SphereGeometry(0.085, 16, 9), skin, {
+      name: `${legName}ForefootPad`,
+      pos: [0.25, 0.028, medialSide * 0.01],
+      scale: [1.45, 0.22, 1.02],
+      rot: [0.02, 0, 0],
+    });
+
+    const toeSpecs = [
+      { offset: medialSide * 0.108, size: 0.032, scale: [1.52, 0.48, 0.92] },
+      { offset: medialSide * 0.052, size: 0.026, scale: [1.34, 0.42, 0.78] },
+      { offset: 0, size: 0.0235, scale: [1.22, 0.38, 0.72] },
+      { offset: -medialSide * 0.046, size: 0.0205, scale: [1.05, 0.34, 0.64] },
+      { offset: -medialSide * 0.088, size: 0.0175, scale: [0.92, 0.3, 0.56] },
+    ];
+    for (let toeIndex = 0; toeIndex < toeSpecs.length; toeIndex += 1) {
+      const toe = toeSpecs[toeIndex];
+      addMesh(sandalRig, new THREE.SphereGeometry(toe.size, 8, 6), skin, {
+        name: `${legName}Toe_${toeIndex}`,
+        pos: [0.405 - toeIndex * 0.012, 0.022, toe.offset],
+        scale: toe.scale,
+      });
+    }
+
+    for (const [strapIndex, strapX] of [-0.18, 0.04, 0.25].entries()) {
+      addMesh(sandalRig, new THREE.CapsuleGeometry(0.011, 0.27, 4, 8), leather, {
+        name: `${legName}Strap_foot_${strapIndex}`,
+        pos: [strapX, 0.052, 0.004],
+        rot: [Math.PI / 2, 0, strapIndex === 1 ? -0.52 : 0.52],
+      });
+    }
+
+    for (let strapIndex = 0; strapIndex < 2; strapIndex += 1) {
+      addMesh(sandalRig, new THREE.CapsuleGeometry(0.009, 0.33, 4, 8), leatherDark, {
+        name: `${legName}SandalCrossStrap_${strapIndex}`,
+        pos: [0.08 + strapIndex * 0.15, 0.07, 0.006],
+        rot: [Math.PI / 2, 0, strapIndex === 0 ? 0.62 : -0.62],
+      });
+    }
+
+    addMesh(sandalRig, new THREE.TorusGeometry(0.068, 0.009, 6, 14), leatherDark, {
+      name: `${legName}AnkleWrap`,
+      pos: [-0.31, 0.085, 0],
+      rot: [Math.PI / 2, 0, 0],
+      scale: [1.18, 0.68, 1],
+    });
   }
 
   // --- wind-reactive cloth (names picked up by app.js cloth system) ----------
@@ -2480,10 +2752,25 @@ function createImperialBoxAsset() {
     "mat_void",
   );
 
-  const base = new THREE.Mesh(new THREE.BoxGeometry(12.5, 4.6, 5.1), stone);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(11.6, 4.35, 4.8), stone);
   base.name = "base";
-  base.position.y = 2.3;
+  base.position.y = 2.18;
   root.add(base);
+
+  const royalFacade = new THREE.Mesh(new THREE.BoxGeometry(9.55, 2.02, 0.42), cloth);
+  royalFacade.name = "royalBalconyFront";
+  royalFacade.position.set(0, 3.88, 2.47);
+  root.add(royalFacade);
+
+  const royalFacadeTop = new THREE.Mesh(new THREE.BoxGeometry(9.75, 0.18, 0.5), gold);
+  royalFacadeTop.name = "royalBalconyGoldLip";
+  royalFacadeTop.position.set(0, 4.96, 2.48);
+  root.add(royalFacadeTop);
+
+  const royalFacadeBase = new THREE.Mesh(new THREE.BoxGeometry(9.35, 0.14, 0.44), gold);
+  royalFacadeBase.name = "royalBalconyBaseLip";
+  royalFacadeBase.position.set(0, 2.82, 2.48);
+  root.add(royalFacadeBase);
 
   // the royal loggia: stone back wall and side piers framing the emperor
   // instead of one giant blank slab that stretched its texture into blobs
@@ -2516,20 +2803,31 @@ function createImperialBoxAsset() {
     root.add(stair);
   }
 
-  for (const x of [-3.85, -2.4, 2.4, 3.85]) {
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 3.24, 18), stone);
-    column.position.set(x, 6.1, 1.6);
+  for (const x of [-4.32, 4.32]) {
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 3.32, 20), gold);
+    column.name = x < 0 ? "royalColumnLeft" : "royalColumnRight";
+    column.position.set(x, 6.12, 2.08);
     root.add(column);
+
+    const capital = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.46), gold);
+    capital.name = x < 0 ? "royalCapitalLeft" : "royalCapitalRight";
+    capital.position.set(x, 7.84, 2.08);
+    root.add(capital);
+
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.44), gold);
+    foot.name = x < 0 ? "royalColumnFootLeft" : "royalColumnFootRight";
+    foot.position.set(x, 4.42, 2.08);
+    root.add(foot);
   }
 
-  const parapet = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.26, 0.4), stone);
+  const parapet = new THREE.Mesh(new THREE.BoxGeometry(8.7, 0.22, 0.35), cloth);
   parapet.name = "parapet";
-  parapet.position.set(0, 5.5, 1.9);
+  parapet.position.set(0, 5.05, 2.08);
   root.add(parapet);
 
-  const parapetTrim = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.07, 0.44), gold);
+  const parapetTrim = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.08, 0.42), gold);
   parapetTrim.name = "parapetTrim";
-  parapetTrim.position.set(0, 5.66, 1.9);
+  parapetTrim.position.set(0, 5.2, 2.08);
   root.add(parapetTrim);
 
   // throne on a dais, emperor seated with laurel and purple sash
@@ -2644,53 +2942,53 @@ function createImperialBoxAsset() {
     root.add(senator);
   }
 
-  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(9.3, 0.3, 4.5), cloth);
+  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(9.95, 0.28, 3.95), cloth);
   canopyRoof.name = "canopyRoof";
-  canopyRoof.position.set(0, 8.05, 0.08);
+  canopyRoof.position.set(0, 7.9, 0.38);
   root.add(canopyRoof);
 
-  const canopyFringe = new THREE.Mesh(new THREE.BoxGeometry(9.3, 0.1, 0.12), gold);
+  const canopyFringe = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.1, 0.16), gold);
   canopyFringe.name = "canopyFringe";
-  canopyFringe.position.set(0, 7.88, 2.28);
+  canopyFringe.position.set(0, 7.72, 2.38);
   root.add(canopyFringe);
 
-  const canopyFront = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 0.65, 28, 8), cloth);
+  const canopyFront = new THREE.Mesh(new THREE.PlaneGeometry(9.95, 0.46, 28, 8), cloth);
   canopyFront.name = "canopyFront";
-  canopyFront.position.set(0, 7.55, 2.3);
+  canopyFront.position.set(0, 7.46, 2.45);
   root.add(canopyFront);
 
   for (const side of [-1, 1]) {
-    const banner = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 2.0, 8, 14), cloth);
+    const banner = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 1.55, 8, 14), cloth);
     banner.name = side === -1 ? "bannerLeft" : "bannerRight";
-    banner.position.set(side * 3.55, 4.4, 2.06);
+    banner.position.set(side * 4.05, 4.38, 2.72);
     root.add(banner);
 
-    const drape = new THREE.Mesh(new THREE.PlaneGeometry(1.58, 5.9, 10, 20), cloth);
+    const drape = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 4.0, 8, 16), cloth);
     drape.name = side === -1 ? "sideDrapeLeft" : "sideDrapeRight";
-    drape.position.set(side * 4.72, 5.05, 1.68);
-    drape.rotation.y = side * Math.PI * 0.12;
+    drape.position.set(side * 4.82, 5.52, 2.22);
+    drape.rotation.y = side * Math.PI * 0.06;
     root.add(drape);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 6.4, 10), gold);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 5.3, 10), gold);
     pole.name = side === -1 ? "poleLeft" : "poleRight";
-    pole.position.set(side * 4.96, 5.4, 1.86);
+    pole.position.set(side * 4.88, 5.92, 2.28);
     root.add(pole);
 
-    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 18), gold);
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.16, 18, 18), gold);
     finial.name = side === -1 ? "finialLeft" : "finialRight";
-    finial.position.set(side * 4.96, 8.66, 1.86);
+    finial.position.set(side * 4.88, 8.56, 2.28);
     root.add(finial);
   }
 
-  const emblemRing = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.07, 10, 24), gold);
+  const emblemRing = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 10, 24), gold);
   emblemRing.name = "emblemRing";
-  emblemRing.position.set(0, 3.5, 2.62);
+  emblemRing.position.set(0, 3.9, 2.72);
   root.add(emblemRing);
 
-  const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.1, 20), gold);
+  const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 20), gold);
   emblem.name = "emblem";
   emblem.rotation.x = Math.PI / 2;
-  emblem.position.set(0, 3.5, 2.6);
+  emblem.position.set(0, 3.9, 2.71);
   root.add(emblem);
 
   setShadowFlags(root);

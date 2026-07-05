@@ -26,6 +26,17 @@
     <main class="game-shell">
       <section class="arena-stage">
         <canvas id="scene" aria-label="AI gladiator duel in the Roman Colosseum"></canvas>
+        <div id="loadingOverlay" class="loading-overlay" role="status" aria-live="polite">
+          <div class="loading-mark" aria-hidden="true">
+            <span class="loading-mark-ring"></span>
+            <span class="loading-mark-blade loading-mark-blade-a"></span>
+            <span class="loading-mark-blade loading-mark-blade-b"></span>
+          </div>
+          <div class="loading-copy">
+            <p class="loading-title">Loading Arena</p>
+            <p class="loading-subtitle">Preparing gladiators, crowd, and sand</p>
+          </div>
+        </div>
         <div class="scene-glow scene-glow-left" aria-hidden="true"></div>
         <div class="scene-glow scene-glow-right" aria-hidden="true"></div>
         <div class="scene-frame" aria-hidden="true"></div>
@@ -56,20 +67,19 @@
 
         <section class="hud-top" aria-label="AI fighter HUD">
           <article class="player-panel player-panel-left">
-            <p class="player-tag">Player A</p>
             <h2 id="p1AgentName" class="player-name">{{ app_config.fighters[0].model }}</h2>
-            <p id="p1ModelText" class="brain-line">Model booting</p>
+            <p id="p1ModelText" class="brain-line" aria-hidden="true">Model booting</p>
             <div class="health-track">
               <div id="p1HealthGhost" class="health-ghost"></div>
               <div id="p1HealthBar" class="health-fill health-fill-left"></div>
-              <p id="p1HealthText" class="health-text">100 / 100</p>
+              <p id="p1HealthText" class="health-text">100</p>
             </div>
-            <p id="p1DecisionText" class="decision-line">Decision: idle</p>
-            <div class="plan-readout" aria-label="Player A declared tactical plan">
+            <p id="p1DecisionText" class="decision-line" aria-hidden="true">Decision: idle</p>
+            <div class="plan-readout" aria-label="Player A declared tactical plan" aria-hidden="true">
               <span id="p1PlanText" class="plan-intent">Plan: awaiting read</span>
               <span id="p1ReadText" class="plan-read">Read: opponent idle</span>
             </div>
-            <p id="p1StatusText" class="status-line">Waiting for the first server turn</p>
+            <p id="p1StatusText" class="status-line" aria-hidden="true">Waiting for the first server turn</p>
           </article>
 
           <article class="match-core">
@@ -85,27 +95,40 @@
           </article>
 
           <article class="player-panel player-panel-right">
-            <p class="player-tag">Player B</p>
             <h2 id="p2AgentName" class="player-name">{{ app_config.fighters[1].model }}</h2>
-            <p id="p2ModelText" class="brain-line">Model booting</p>
+            <p id="p2ModelText" class="brain-line" aria-hidden="true">Model booting</p>
             <div class="health-track">
               <div id="p2HealthGhost" class="health-ghost"></div>
               <div id="p2HealthBar" class="health-fill health-fill-right"></div>
-              <p id="p2HealthText" class="health-text">100 / 100</p>
+              <p id="p2HealthText" class="health-text">100</p>
             </div>
-            <p id="p2DecisionText" class="decision-line">Decision: idle</p>
-            <div class="plan-readout" aria-label="Player B declared tactical plan">
+            <p id="p2DecisionText" class="decision-line" aria-hidden="true">Decision: idle</p>
+            <div class="plan-readout" aria-label="Player B declared tactical plan" aria-hidden="true">
               <span id="p2PlanText" class="plan-intent">Plan: awaiting read</span>
               <span id="p2ReadText" class="plan-read">Read: opponent idle</span>
             </div>
-            <p id="p2StatusText" class="status-line">Waiting for the first server turn</p>
+            <p id="p2StatusText" class="status-line" aria-hidden="true">Waiting for the first server turn</p>
           </article>
         </section>
 
         <div class="arena-title-pill" aria-label="Match title">AI Gladiator Arena</div>
 
-        <aside class="decision-feed" aria-label="Live model decision log">
-          <div class="decision-feed-title">Live Decisions</div>
+        <aside id="decisionFeed" class="decision-feed" aria-label="Live model decision log">
+          <div class="decision-feed-header">
+            <div class="decision-feed-title">Live Decisions</div>
+            <button
+              id="decisionFeedToggle"
+              class="decision-feed-toggle"
+              type="button"
+              aria-controls="decisionFeedList"
+              aria-expanded="true"
+              aria-label="Hide live decisions"
+              title="Hide live decisions"
+            >
+              <span class="decision-feed-toggle-icon" aria-hidden="true"></span>
+              <span class="sr-only">Toggle live decisions</span>
+            </button>
+          </div>
           <ol id="decisionFeedList" class="decision-feed-list"></ol>
         </aside>
 

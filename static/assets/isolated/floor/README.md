@@ -1,5 +1,6 @@
-Plain white debug floor.
+Single-plane sand-look debug floor.
 
-This pass intentionally has no sand texture, floor GLTF, decals, puffs, or
+This pass intentionally has no floor GLTF, decals, puffs, footprint meshes, or
 shadow overlays. The only active floor is the runtime
-`plainWhiteContactReferenceFloor` mesh in `static/app.js`.
+`singlePlaneSandLookFloor` mesh in `static/app.js`: one flat plane using the
+procedural arena sand material with `depthWrite` disabled.

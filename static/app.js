@@ -26,7 +26,9 @@ const p1ReadTextEl = document.querySelector("#p1ReadText");
 const p2ReadTextEl = document.querySelector("#p2ReadText");
 const p1StatusTextEl = document.querySelector("#p1StatusText");
 const p2StatusTextEl = document.querySelector("#p2StatusText");
+const decisionFeedEl = document.querySelector("#decisionFeed") ?? document.querySelector(".decision-feed");
 const decisionFeedListEl = document.querySelector("#decisionFeedList");
+let decisionFeedToggleEl = document.querySelector("#decisionFeedToggle");
 const crowdPulseEl = document.querySelector("#crowdPulse");
 const comboMeterEl = document.querySelector("#comboMeter");
 const duelStateEl = document.querySelector("#duelState");
@@ -50,6 +52,7 @@ const p1HealthGhostEl = document.querySelector("#p1HealthGhost");
 const p2HealthGhostEl = document.querySelector("#p2HealthGhost");
 const p1PanelEl = document.querySelector(".player-panel-left");
 const p2PanelEl = document.querySelector(".player-panel-right");
+const loadingOverlayEl = document.querySelector("#loadingOverlay");
 
 if (
   !canvas ||
@@ -77,6 +80,70 @@ if (
   throw new Error("Arena HUD failed to initialize.");
 }
 
+const DECISION_FEED_COLLAPSED_KEY = "maximus.decisionFeedCollapsed";
+
+function ensureDecisionFeedToggle() {
+  if (!decisionFeedEl || decisionFeedToggleEl) {
+    return;
+  }
+
+  decisionFeedEl.id = decisionFeedEl.id || "decisionFeed";
+  const existingTitle = decisionFeedEl.querySelector(".decision-feed-title");
+  const header = document.createElement("div");
+  header.className = "decision-feed-header";
+
+  if (existingTitle) {
+    existingTitle.replaceWith(header);
+    header.append(existingTitle);
+  } else {
+    const title = document.createElement("div");
+    title.className = "decision-feed-title";
+    title.textContent = "Live Decisions";
+    header.append(title);
+    decisionFeedEl.prepend(header);
+  }
+
+  decisionFeedToggleEl = document.createElement("button");
+  decisionFeedToggleEl.id = "decisionFeedToggle";
+  decisionFeedToggleEl.className = "decision-feed-toggle";
+  decisionFeedToggleEl.type = "button";
+  decisionFeedToggleEl.setAttribute("aria-controls", decisionFeedListEl?.id || "decisionFeedList");
+  decisionFeedToggleEl.innerHTML =
+    '<span class="decision-feed-toggle-icon" aria-hidden="true"></span><span class="sr-only">Toggle live decisions</span>';
+  header.append(decisionFeedToggleEl);
+}
+
+function readStoredDecisionFeedCollapsed() {
+  try {
+    return window.localStorage?.getItem(DECISION_FEED_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function setDecisionFeedCollapsed(collapsed) {
+  if (!decisionFeedEl || !decisionFeedToggleEl) {
+    return;
+  }
+
+  decisionFeedEl.classList.toggle("is-collapsed", collapsed);
+  decisionFeedToggleEl.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  decisionFeedToggleEl.setAttribute("aria-label", collapsed ? "Show live decisions" : "Hide live decisions");
+  decisionFeedToggleEl.setAttribute("title", collapsed ? "Show live decisions" : "Hide live decisions");
+
+  try {
+    window.localStorage?.setItem(DECISION_FEED_COLLAPSED_KEY, String(collapsed));
+  } catch {
+    // Non-essential preference; ignore private-mode/storage failures.
+  }
+}
+
+ensureDecisionFeedToggle();
+setDecisionFeedCollapsed(readStoredDecisionFeedCollapsed());
+decisionFeedToggleEl?.addEventListener("click", () => {
+  setDecisionFeedCollapsed(!decisionFeedEl?.classList.contains("is-collapsed"));
+});
+
 const appConfig = window.MAXIMUS_CONFIG ?? {};
 document.body.dataset.testMode = appConfig.testMode ? "on" : "off";
 const fighterConfigs = Array.isArray(appConfig.fighters) ? appConfig.fighters : [];
@@ -94,6 +161,8 @@ const AI_PENDING_MOVE_GRACE_MS = Math.max(620, Math.round(AI_INTERVAL_MS * 1.25)
 const TEST_OPENING = appConfig.testOpening && typeof appConfig.testOpening === "object" ? appConfig.testOpening : null;
 const TEST_MODE = Boolean(appConfig.testMode && TEST_OPENING?.enabled);
 const HISTORY_ENABLED = !TEST_MODE;
+const ENABLE_SWORD_TRAIL = false;
+const FIGHTER_VISUAL_SCALE = 1.357;
 const LIVE_MODE_READY = fighterConfigs.every((fighter) => fighter?.configured);
 const LOCAL_FALLBACK_ACTIVE = Boolean(appConfig.localFallbackActive || !LIVE_MODE_READY);
 const ASSET_MANIFEST_URL =
@@ -203,7 +272,9 @@ const tempJolt = new THREE.Vector3();
 const tempColor = new THREE.Color();
 const tempCrowdPosition = new THREE.Vector3();
 const tempCrowdOffset = new THREE.Vector3();
+const tempShadowLocalOffset = new THREE.Vector3();
 const tempEuler = new THREE.Euler();
+const worldUpAxis = new THREE.Vector3(0, 1, 0);
 
 const cameraDirector = {
   neutralBlend: 0,
@@ -281,7 +352,26 @@ const matchState = {
   autoRestartAt: 0,
   decisionFeed: [],
   crowdSurge: 0,
+  windProfile: null,
 };
+
+function createMatchWindProfile(seed = Math.random()) {
+  const direction = seed * Math.PI * 2;
+  const strength = 0.58 + Math.random() * 0.52;
+  const tempo = 0.58 + Math.random() * 0.38;
+  const gustiness = 0.72 + Math.random() * 0.88;
+  const skirtLift = 0.28 + Math.random() * 0.34;
+  return {
+    direction,
+    strength,
+    tempo,
+    gustiness,
+    skirtLift,
+    phase: Math.random() * Math.PI * 2,
+    x: Math.cos(direction),
+    z: Math.sin(direction),
+  };
+}
 
 function ellipsePoint(radiusX, radiusZ, angle, y = 0) {
   return new THREE.Vector3(Math.cos(angle) * radiusX, y, Math.sin(angle) * radiusZ);
@@ -489,6 +579,18 @@ function modelLineFor(player) {
     return `${model} • API DOWN — local fallback driving`;
   }
   return `${model} • live`;
+}
+
+function compactHudModelLabel(player) {
+  const controller = player.controller;
+  let model = controller?.model || controller?.label || "model";
+  if (controller?.provider === "openai") {
+    model = model.replace(/^gpt/i, "GPT");
+  } else if (controller?.provider === "anthropic") {
+    model = model.replace(/-202\d+$/, "").replace(/-4-5\b/, "-4.5");
+  }
+  const mode = TEST_MODE || !controller?.configured || LOCAL_FALLBACK_ACTIVE ? "no API" : "LIVE";
+  return `${model} [${mode}]`;
 }
 
 function syncModelLine(player, modelTextEl, panelEl) {
@@ -728,22 +830,22 @@ function createBloodSpatterTexture() {
   context.clearRect(0, 0, canvasEl.width, canvasEl.height);
 
   // Blood soaking into sand: a broad faint absorption halo first (damp sand
-  // discolors well beyond the liquid), then a dark dried-maroon core. No
-  // bright reds — wet blood on ochre sand reads nearly brown.
+  // discolors beyond the liquid), then a fresher crimson core that still dries
+  // down into the floor without turning neon.
   const haloGradient = context.createRadialGradient(160, 92, 12, 160, 92, 130);
-  haloGradient.addColorStop(0, "rgba(96, 48, 26, 0.4)");
-  haloGradient.addColorStop(0.55, "rgba(88, 42, 22, 0.26)");
-  haloGradient.addColorStop(1, "rgba(80, 38, 20, 0)");
+  haloGradient.addColorStop(0, "rgba(126, 44, 28, 0.42)");
+  haloGradient.addColorStop(0.55, "rgba(110, 34, 22, 0.28)");
+  haloGradient.addColorStop(1, "rgba(88, 34, 20, 0)");
   context.fillStyle = haloGradient;
   context.beginPath();
   context.ellipse(162, 95, 122, 58, -0.08, 0, Math.PI * 2);
   context.fill();
 
   const coreGradient = context.createRadialGradient(160, 92, 6, 160, 92, 96);
-  coreGradient.addColorStop(0, "rgba(74, 12, 9, 0.85)");
-  coreGradient.addColorStop(0.45, "rgba(66, 11, 8, 0.62)");
-  coreGradient.addColorStop(0.78, "rgba(58, 14, 8, 0.3)");
-  coreGradient.addColorStop(1, "rgba(52, 14, 8, 0)");
+  coreGradient.addColorStop(0, "rgba(128, 18, 14, 0.86)");
+  coreGradient.addColorStop(0.45, "rgba(108, 15, 11, 0.64)");
+  coreGradient.addColorStop(0.78, "rgba(86, 18, 10, 0.32)");
+  coreGradient.addColorStop(1, "rgba(68, 16, 9, 0)");
   context.fillStyle = coreGradient;
   context.beginPath();
   context.ellipse(162, 95, 88, 40, -0.08, 0, Math.PI * 2);
@@ -763,16 +865,16 @@ function createBloodSpatterTexture() {
 
   for (const [x, y, radiusX, radiusY, rotation, alpha] of droplets) {
     const dropGradient = context.createRadialGradient(x, y, 1, x, y, Math.max(radiusX, radiusY) * 1.4);
-    dropGradient.addColorStop(0, `rgba(64, 11, 8, ${alpha})`);
-    dropGradient.addColorStop(0.7, `rgba(70, 26, 14, ${alpha * 0.5})`);
-    dropGradient.addColorStop(1, "rgba(70, 26, 14, 0)");
+    dropGradient.addColorStop(0, `rgba(118, 16, 12, ${alpha})`);
+    dropGradient.addColorStop(0.7, `rgba(94, 28, 16, ${alpha * 0.5})`);
+    dropGradient.addColorStop(1, "rgba(94, 28, 16, 0)");
     context.fillStyle = dropGradient;
     context.beginPath();
     context.ellipse(x, y, radiusX * 1.4, radiusY * 1.4, rotation, 0, Math.PI * 2);
     context.fill();
   }
 
-  context.strokeStyle = "rgba(58, 10, 7, 0.4)";
+  context.strokeStyle = "rgba(104, 14, 10, 0.4)";
   context.lineWidth = 7;
   context.lineCap = "round";
   for (const [startX, startY, endX, endY] of [
@@ -805,16 +907,16 @@ function createBloodDropTexture() {
   context.clearRect(0, 0, 128, 128);
 
   const stain = context.createRadialGradient(64, 66, 2, 64, 66, 44);
-  stain.addColorStop(0, "rgba(82, 10, 7, 0.9)");
-  stain.addColorStop(0.48, "rgba(88, 14, 9, 0.62)");
-  stain.addColorStop(0.74, "rgba(74, 21, 12, 0.34)");
-  stain.addColorStop(1, "rgba(74, 21, 12, 0)");
+  stain.addColorStop(0, "rgba(132, 15, 11, 0.9)");
+  stain.addColorStop(0.48, "rgba(118, 18, 12, 0.64)");
+  stain.addColorStop(0.74, "rgba(92, 24, 14, 0.36)");
+  stain.addColorStop(1, "rgba(92, 24, 14, 0)");
   context.fillStyle = stain;
   context.beginPath();
   context.ellipse(64, 66, 34, 22, -0.22, 0, Math.PI * 2);
   context.fill();
 
-  context.fillStyle = "rgba(45, 5, 4, 0.48)";
+  context.fillStyle = "rgba(78, 7, 6, 0.5)";
   for (const [x, y, rx, ry, rot] of [
     [44, 59, 9, 5, -0.5],
     [64, 67, 16, 9, -0.16],
@@ -826,7 +928,7 @@ function createBloodDropTexture() {
     context.fill();
   }
 
-  context.strokeStyle = "rgba(56, 7, 5, 0.42)";
+  context.strokeStyle = "rgba(96, 10, 8, 0.42)";
   context.lineWidth = 5;
   context.lineCap = "round";
   for (const [sx, sy, ex, ey] of [
@@ -1063,6 +1165,45 @@ function createProceduralTextureSet() {
   const pebbleField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 210, 1, 57));
   const pebbleAt = (u, v) =>
     pebbleField[Math.min(Math.floor(v * sandSize), sandSize - 1) * sandSize + Math.min(Math.floor(u * sandSize), sandSize - 1)];
+  const wrappedDelta = (a, b) => {
+    const delta = a - b;
+    return delta - Math.round(delta);
+  };
+  const trampledFootDepression = (u, v) => {
+    let strongest = 0;
+    for (let row = 0; row < 4; row += 1) {
+      for (let col = 0; col < 6; col += 1) {
+        const jitterX = noiseHash2(col, row, 611) - 0.5;
+        const jitterY = noiseHash2(col, row, 773) - 0.5;
+        const centerU = (col + 0.5 + jitterX * 0.42) / 6;
+        const centerV = (row + 0.5 + jitterY * 0.36) / 4;
+        const angle = (noiseHash2(col, row, 929) - 0.5) * 1.8;
+        const dx = wrappedDelta(u, centerU);
+        const dy = wrappedDelta(v, centerV);
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const localX = dx * cos + dy * sin;
+        const localY = -dx * sin + dy * cos;
+        const sole = 1 - smoothstep(0.82, 1.08, (localX / 0.032) ** 2 + (localY / 0.082) ** 2);
+        const heel = 1 - smoothstep(0.72, 1.02, (localX / 0.028) ** 2 + ((localY + 0.045) / 0.04) ** 2);
+        const ball = 1 - smoothstep(0.72, 1.02, (localX / 0.04) ** 2 + ((localY - 0.038) / 0.035) ** 2);
+        strongest = Math.max(strongest, clamp(sole * 0.45 + heel * 0.38 + ball * 0.34, 0, 1));
+      }
+    }
+    return strongest;
+  };
+  const rippleWave = (u, v) => {
+    const warp = tileableFbm(u, v, 7, 2, 149);
+    const comb =
+      Math.sin((v + warp * 0.055) * Math.PI * 118 + u * 8.5) * 0.58 +
+      Math.sin((v + warp * 0.035) * Math.PI * 64 - u * 5.4) * 0.32 +
+      Math.sin((u + warp * 0.04) * Math.PI * 36 + v * 4.1) * 0.1;
+    const fineRidges = Math.pow(Math.max(0, Math.sin((v + warp * 0.045) * Math.PI * 144 + u * 10.5)), 4);
+    const windDrag =
+      Math.pow(Math.max(0, Math.sin((v + warp * 0.085) * Math.PI * 92 + u * 13.5)), 3.4) * 0.55 +
+      Math.pow(Math.max(0, Math.sin((v + warp * 0.12) * Math.PI * 42 + u * 4.5 + 1.8)), 5.2) * 0.25;
+    return clamp(comb * 0.5 + 0.5, 0, 1) * 0.44 + fineRidges * 0.34 + windDrag * 0.22;
+  };
   const sandField = createHeightField(sandSize, (u, v) => {
     const basins = tileableFbm(u, v, 3, 3, 23);
     const trample = tileableFbm(u, v, 14, 3, 83);
@@ -1082,9 +1223,13 @@ function createProceduralTextureSet() {
       Math.sin(v * Math.PI * 6 - u * 0.8) * 0.5 +
       Math.sin(v * Math.PI * 5 + u * 1.7 + 1.2) * 0.5;
     const furrowRidge = clamp((furrow / 1.5) * 0.5 + 0.5, 0, 1) * 0.05;
+    const disturbedWave = rippleWave(u, v);
+    const footDepression = trampledFootDepression(u, v);
+    const footRim = smoothstep(0.16, 0.46, footDepression) * (1 - smoothstep(0.5, 0.9, footDepression));
     let height =
       basins * 0.26 + trample * 0.24 + rake * 0.17 + crossRake * 0.08 +
-      grain * 0.34 + microGrain * 0.12 + furrowRidge;
+      grain * 0.26 + microGrain * 0.1 + furrowRidge + disturbedWave * 0.29 +
+      footRim * 0.08 - footDepression * 0.12;
     const pebble = pebbleAt(u, v);
     if (pebble > 0.84) {
       height += (pebble - 0.84) * 3.2;
@@ -1096,12 +1241,32 @@ function createProceduralTextureSet() {
     const dustPatch = tileableFbm(u, v, 6, 2, 53);
     const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
     const trampleDark = smoothstep(0.52, 0.78, tileableFbm(u, v, 14, 3, 83));
+    const disturbedWave = rippleWave(u, v);
+    const footDepression = trampledFootDepression(u, v);
+    const footRim = smoothstep(0.16, 0.44, footDepression) * (1 - smoothstep(0.5, 0.88, footDepression));
     let r = lerpChannel(148, 214, height);
     let g = lerpChannel(138, 202, height);
     let b = lerpChannel(120, 180, height);
-    r = clamp(r + warmPatch * 6 - 4 + dustPatch * 2 - 2, 0, 255);
-    g = clamp(g + warmPatch * 3 - 2 + dustPatch * 4 - 2, 0, 255);
-    b = clamp(b + warmPatch * 1.5 - 1 + dustPatch * 12 - 4.5, 0, 255);
+    const ridgeSparkle = Math.pow(clamp(disturbedWave, 0, 1), 3.2);
+    const waveShadow = (disturbedWave - 0.48) * 28;
+    r = clamp(r + warmPatch * 6 - 4 + dustPatch * 2 - 2 + waveShadow, 0, 255);
+    g = clamp(g + warmPatch * 3 - 2 + dustPatch * 4 - 2 + waveShadow * 0.86, 0, 255);
+    b = clamp(b + warmPatch * 1.5 - 1 + dustPatch * 12 - 4.5 + waveShadow * 0.58, 0, 255);
+    if (ridgeSparkle > 0.38) {
+      r = lerpChannel(r, 236, (ridgeSparkle - 0.38) * 0.2);
+      g = lerpChannel(g, 214, (ridgeSparkle - 0.38) * 0.16);
+      b = lerpChannel(b, 166, (ridgeSparkle - 0.38) * 0.1);
+    }
+    if (footDepression > 0) {
+      r = lerpChannel(r, Math.round(r * 0.68), footDepression * 0.52);
+      g = lerpChannel(g, Math.round(g * 0.7), footDepression * 0.52);
+      b = lerpChannel(b, Math.round(b * 0.72), footDepression * 0.52);
+    }
+    if (footRim > 0) {
+      r = lerpChannel(r, 222, footRim * 0.18);
+      g = lerpChannel(g, 205, footRim * 0.14);
+      b = lerpChannel(b, 176, footRim * 0.1);
+    }
     if (damp > 0) {
       r = lerpChannel(r, Math.round(r * 0.78), damp);
       g = lerpChannel(g, Math.round(g * 0.8), damp);
@@ -1127,7 +1292,7 @@ function createProceduralTextureSet() {
     }
     return [r, g, b];
   });
-  const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 9);
+  const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 12);
   const sandRoughCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
     const glint = tileableFbm(u, v, 230, 1, 19);
     const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
@@ -1519,14 +1684,23 @@ function tagAnimatedCloth(mesh, { phase = 0, amplitude = 0.03 } = {}) {
 
 // Shared arena wind: a slow weather swell with gust fronts layered on top, so
 // every cloth in the bowl breathes coherently instead of waving independently.
-const WIND = { gust: 0.6, low: 0.6 };
+const WIND = { gust: 0.6, low: 0.6, x: 1, z: 0, profile: null };
 
 function sampleWind(elapsed) {
-  const swell = Math.sin(elapsed * 0.16 + 1.3) * 0.5 + 0.5;
-  const gusts = Math.sin(elapsed * 0.47 + Math.sin(elapsed * 0.23) * 1.7) * 0.5 + 0.5;
-  const flutter = Math.sin(elapsed * 1.31 + Math.sin(elapsed * 0.71) * 2.2) * 0.5 + 0.5;
+  const profile = matchState.windProfile ?? (matchState.windProfile = createMatchWindProfile(0.37));
+  const t = elapsed * profile.tempo;
+  const swell = Math.sin(t * 0.16 + 1.3 + profile.phase) * 0.5 + 0.5;
+  const gusts = Math.sin(t * 0.47 + Math.sin(t * 0.23 + profile.phase) * 1.7) * 0.5 + 0.5;
+  const flutter = Math.sin(t * 1.31 + Math.sin(t * 0.71 + profile.phase) * 2.2) * 0.5 + 0.5;
   WIND.low = 0.25 + swell * 0.45;
-  WIND.gust = clamp(0.18 + swell * 0.3 + gusts * gusts * 0.55 + flutter * 0.18, 0.12, 1.25);
+  WIND.gust = clamp(
+    (0.18 + swell * 0.3 + gusts * gusts * 0.55 * profile.gustiness + flutter * 0.18) * profile.strength,
+    0.12,
+    1.85,
+  );
+  WIND.x = profile.x;
+  WIND.z = profile.z;
+  WIND.profile = profile;
   return WIND;
 }
 
@@ -1724,210 +1898,24 @@ function buildSky() {
 }
 
 function buildTerrain() {
-  const disabledFootShadows = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(0.01, 8),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
-    4,
-  );
-  disabledFootShadows.name = "disabledGroundFootPrint";
-  disabledFootShadows.visible = false;
-  return { ground: null, scuffRing: null, duelShadow: null, honorMark: null, footShadows: disabledFootShadows };
-
-  const groundGeometry = new THREE.PlaneGeometry(220, 220, 160, 160);
-  const positions = groundGeometry.attributes.position;
-
-  for (let index = 0; index < positions.count; index += 1) {
-    positions.setZ(index, 0);
-  }
-
-  groundGeometry.computeVertexNormals();
-
-  const ground = new THREE.Mesh(
-    groundGeometry,
-    new THREE.MeshStandardMaterial({
-      color: 0xd4cab1,
-      roughness: 1,
-      metalness: 0,
-      map: proceduralTextures.groundSand,
-      normalMap: proceduralTextures.groundSandNormal,
-      normalScale: new THREE.Vector2(1.6, 1.6),
-      roughnessMap: proceduralTextures.groundSandRough,
-    }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = GAME.sandSurfaceY - 0.03;
-  ground.receiveShadow = true;
-  scene.add(ground);
-
-  const scuffRing = new THREE.Mesh(
-    new THREE.RingGeometry(5.2, 14.8, 96),
-    new THREE.MeshBasicMaterial({
-      color: 0x594535,
-      map: smokeTexture,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  scuffRing.rotation.x = -Math.PI / 2;
-  scuffRing.position.y = GAME.sandSurfaceY - 0.006;
-  scuffRing.renderOrder = -1;
-  arenaRoot.add(scuffRing);
-
-  const arenaDustRing = new THREE.Mesh(
-    new THREE.RingGeometry(18.6, 34.5, 128),
-    new THREE.MeshBasicMaterial({
-      color: 0x655747,
-      map: smokeTexture,
-      transparent: true,
-      opacity: 0.18,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  arenaDustRing.rotation.x = -Math.PI / 2;
-  arenaDustRing.position.y = GAME.sandSurfaceY - 0.018;
-  arenaDustRing.renderOrder = -1;
-  scene.add(arenaDustRing);
-
-  // contact shading where the retaining wall meets the sand, grounding the
-  // arena floor against the architecture
-  const wallContact = new THREE.Mesh(
-    new THREE.RingGeometry(0.8, 1.0, 96),
-    new THREE.MeshBasicMaterial({
-      color: 0x33241a,
-      map: smokeTexture,
-      transparent: true,
-      opacity: 0.3,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  wallContact.rotation.x = -Math.PI / 2;
-  wallContact.scale.set(18.9, 12.8, 1);
-  wallContact.position.y = GAME.sandSurfaceY - 0.005;
-  wallContact.renderOrder = -1;
-  arenaRoot.add(wallContact);
-
-  // drag marks worn into the sand from the gates toward the duel ground
-  for (const [index, track] of [
-    { x: -11.5, z: -3.2, yaw: 1.28, length: 10.5 },
-    { x: -10.8, z: -1.4, yaw: 1.42, length: 9 },
-    { x: 11.6, z: -2.6, yaw: -1.34, length: 10 },
-  ].entries()) {
-    const drag = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.1 + index * 0.2, track.length),
-      new THREE.MeshBasicMaterial({
-        color: 0x6e4f30,
-        map: smokeTexture,
-        transparent: true,
-        opacity: 0.11,
-        depthWrite: false,
-      }),
-    );
-    drag.rotation.set(-Math.PI / 2, 0, track.yaw);
-    drag.position.set(track.x, GAME.sandSurfaceY - 0.006, track.z);
-    drag.renderOrder = -1;
-    arenaRoot.add(drag);
-  }
-
-  const duelShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(7.4, 56),
-    new THREE.MeshBasicMaterial({
-      color: 0x5a3b24,
-      map: softDiscTexture,
-      transparent: true,
-      opacity: 0.12,
-      depthWrite: false,
-    }),
-  );
-  duelShadow.rotation.x = -Math.PI / 2;
-  duelShadow.position.y = GAME.sandSurfaceY - 0.006;
-  duelShadow.renderOrder = -1;
-  arenaRoot.add(duelShadow);
-
-  const honorMark = new THREE.Mesh(
-    new THREE.RingGeometry(2.2, 4.8, 64),
-    new THREE.MeshBasicMaterial({
-      color: 0x8e6f50,
-      map: softDiscTexture,
-      transparent: true,
-      opacity: 0.08,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  honorMark.rotation.x = -Math.PI / 2;
-  honorMark.position.y = GAME.sandSurfaceY - 0.006;
-  honorMark.renderOrder = -1;
-  arenaRoot.add(honorMark);
-
-  // Ground wear is kept below the real contact plane while we diagnose foot
-  // contact. This prevents transparent decals from behaving like shallow sand.
-  const combatCore = new THREE.Mesh(
-    new THREE.PlaneGeometry(11.5, 4.2),
-    new THREE.MeshBasicMaterial({
-      color: 0x4d3320,
-      map: softDiscTexture,
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    }),
-  );
-  combatCore.rotation.x = -Math.PI / 2;
-  combatCore.position.set(0, GAME.sandSurfaceY - 0.006, 0);
-  combatCore.renderOrder = -1;
-  arenaRoot.add(combatCore);
-
-  const staticWearBands = [];
-  for (const band of staticWearBands) {
-    for (let i = 0; i < band.n; i += 1) {
-      const wearMark = new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({
-          color: band.color,
-          map: band.tex,
-          transparent: true,
-          opacity: band.opa * (0.7 + Math.random() * 0.6),
-          depthWrite: false,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-        }),
-      );
-      const wx = (Math.random() * 2 - 1) * band.xr;
-      const wz = (Math.random() * 2 - 1) * band.zr;
-      wearMark.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI);
-      wearMark.position.set(wx, GAME.sandSurfaceY - 0.006, wz);
-      wearMark.scale.set(band.sx * (0.8 + Math.random() * 0.5), band.sz * (0.8 + Math.random() * 0.5), 1);
-      wearMark.renderOrder = -1;
-      arenaRoot.add(wearMark);
-    }
-  }
-
+  const footShadowMaterial = new THREE.MeshBasicMaterial({
+    color: 0x1e120a,
+    map: softDiscTexture,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false,
+    depthTest: true,
+  });
   const footShadows = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(0.5, 16),
-    new THREE.MeshBasicMaterial({
-      color: 0x1f1209,
-      transparent: true,
-      opacity: 0.3,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    }),
+    new THREE.CircleGeometry(1, 24),
+    footShadowMaterial,
     4,
   );
-  footShadows.name = "groundFootPrint";
-  footShadows.renderOrder = 0;
+  footShadows.name = "gladiatorFootContactShadows";
+  footShadows.renderOrder = -96;
+  footShadows.frustumCulled = false;
   arenaRoot.add(footShadows);
-
-  return { ground, scuffRing, duelShadow, honorMark, footShadows };
+  return { ground: null, scuffRing: null, duelShadow: null, honorMark: null, footShadows };
 }
 
 function buildSunBeams() {
@@ -2110,63 +2098,26 @@ function buildArenaShell() {
     roughnessMap: proceduralTextures.bowlStoneRough,
   });
   const sandMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd5c8a8,
-    roughness: 1,
-    metalness: 0,
+    color: 0xf1dfbd,
     map: proceduralTextures.arenaSand,
     normalMap: proceduralTextures.arenaSandNormal,
-    normalScale: new THREE.Vector2(1.7, 1.7),
+    normalScale: new THREE.Vector2(0.36, 0.36),
     roughnessMap: proceduralTextures.arenaSandRough,
+    roughness: 0.88,
+    metalness: 0,
+    side: THREE.DoubleSide,
+    depthTest: true,
+    depthWrite: false,
   });
+  sandMaterial.name = "singlePlaneSandLookMaterial";
 
-  const arenaFloor = new THREE.Mesh(
-    new THREE.PlaneGeometry(38, 26),
-    new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide,
-      depthTest: true,
-      depthWrite: false,
-    }),
-  );
-  arenaFloor.name = "plainWhiteContactReferenceFloor";
+  const arenaFloor = new THREE.Mesh(new THREE.PlaneGeometry(38, 26), sandMaterial);
+  arenaFloor.name = "singlePlaneSandLookFloor";
   arenaFloor.rotation.x = -Math.PI / 2;
   arenaFloor.position.y = GAME.sandSurfaceY;
   arenaFloor.renderOrder = -100;
-  arenaFloor.receiveShadow = false;
+  arenaFloor.receiveShadow = true;
   arenaRoot.add(arenaFloor);
-
-  // Macro sand variation stays disabled while the floor contact is being
-  // diagnosed. The procedural sand material carries the visual texture.
-  const macroPatchTints = [];
-  const arenaFloorRadiusX = 18.9;
-  const arenaFloorRadiusZ = 12.8;
-  for (let patchIndex = 0; patchIndex < macroPatchTints.length; patchIndex += 1) {
-    const patchSide = patchIndex % 2 === 0 ? 1 : -1;
-    const patchX = patchSide * (4.5 + Math.random() * 11);
-    const zSpan =
-      arenaFloorRadiusZ * Math.sqrt(Math.max(0, 1 - (patchX / arenaFloorRadiusX) ** 2)) * 0.85;
-    const patchZ = (Math.random() * 2 - 1) * zSpan;
-    const patchSize = 5 + Math.random() * 6;
-    const macroPatch = new THREE.Mesh(
-      new THREE.PlaneGeometry(patchSize, patchSize * (0.7 + Math.random() * 0.5)),
-      new THREE.MeshBasicMaterial({
-        color: macroPatchTints[patchIndex % macroPatchTints.length],
-        map: smokeTexture,
-        transparent: true,
-        opacity: 0.06 + Math.random() * 0.06,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-        side: THREE.DoubleSide,
-      }),
-    );
-    macroPatch.rotation.x = -Math.PI / 2;
-    macroPatch.rotation.z = Math.random() * Math.PI;
-    macroPatch.position.set(patchX, GAME.sandSurfaceY - 0.006, patchZ);
-    macroPatch.renderOrder = -1;
-    arenaRoot.add(macroPatch);
-  }
 
   const retainingWall = new THREE.Mesh(
     new THREE.CylinderGeometry(1, 1, 1.8, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
@@ -2236,6 +2187,172 @@ function buildArenaShell() {
   rearWallBaseShadow.scale.set(20.0, 14.0, 1);
   rearWallBaseShadow.position.y = 0.11;
   arenaRoot.add(rearWallBaseShadow);
+
+  const rearArenaWallMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd2ccc0,
+    roughness: 0.94,
+    metalness: 0.015,
+    map: proceduralTextures.wallStone,
+    normalMap: proceduralTextures.wallStoneNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: proceduralTextures.wallStoneRough,
+    side: THREE.DoubleSide,
+  });
+  const rearArenaWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 5.46, 96, 1, true, rearWallStart, rearWallSpan),
+    rearArenaWallMaterial,
+  );
+  rearArenaWall.name = "rearArenaFighterBackWall";
+  rearArenaWall.scale.set(18.25, 1, 11.35);
+  rearArenaWall.position.y = 2.85;
+  rearArenaWall.castShadow = true;
+  rearArenaWall.receiveShadow = true;
+  arenaRoot.add(rearArenaWall);
+
+  const rearArenaWallCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 0.3, 96, 1, true, rearWallStart, rearWallSpan),
+    darkStoneMaterial,
+  );
+  rearArenaWallCap.name = "rearArenaFighterBackWallCap";
+  rearArenaWallCap.scale.set(18.48, 1, 11.52);
+  rearArenaWallCap.position.y = 5.68;
+  rearArenaWallCap.castShadow = true;
+  rearArenaWallCap.receiveShadow = true;
+  arenaRoot.add(rearArenaWallCap);
+
+  const continuousBackWall = new THREE.Mesh(
+    new THREE.BoxGeometry(54, 5.395, 0.42),
+    rearArenaWallMaterial,
+  );
+  continuousBackWall.name = "continuousHorizontalBackWall";
+  continuousBackWall.position.set(0, 2.8025, -9.35);
+  continuousBackWall.castShadow = true;
+  continuousBackWall.receiveShadow = true;
+  arenaRoot.add(continuousBackWall);
+
+  const continuousBackWallCap = new THREE.Mesh(
+    new THREE.BoxGeometry(54.6, 0.26, 0.58),
+    darkStoneMaterial,
+  );
+  continuousBackWallCap.name = "continuousHorizontalBackWallCap";
+  continuousBackWallCap.position.set(0, 5.625, -9.35);
+  continuousBackWallCap.castShadow = true;
+  continuousBackWallCap.receiveShadow = true;
+  arenaRoot.add(continuousBackWallCap);
+
+  const upperGalleryMaterial = new THREE.MeshStandardMaterial({
+    color: 0xe4ddcd,
+    roughness: 0.9,
+    metalness: 0.01,
+    map: proceduralTextures.wallStone,
+    normalMap: proceduralTextures.wallStoneNormal,
+    normalScale: new THREE.Vector2(0.36, 0.36),
+    roughnessMap: proceduralTextures.wallStoneRough,
+  });
+  const upperGalleryShadowMaterial = new THREE.MeshStandardMaterial({
+    color: 0x8f866f,
+    roughness: 0.94,
+    metalness: 0.015,
+    map: proceduralTextures.bowlStone,
+    normalMap: proceduralTextures.bowlStoneNormal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughnessMap: proceduralTextures.bowlStoneRough,
+  });
+  const continuousBackWallUpperLedge = new THREE.Mesh(
+    new THREE.BoxGeometry(55.2, 0.28, 0.68),
+    upperGalleryShadowMaterial,
+  );
+  continuousBackWallUpperLedge.name = "continuousHorizontalBackWallUpperLedge";
+  continuousBackWallUpperLedge.position.set(0, 5.92, -9.42);
+  continuousBackWallUpperLedge.castShadow = true;
+  continuousBackWallUpperLedge.receiveShadow = true;
+  arenaRoot.add(continuousBackWallUpperLedge);
+
+  const continuousBackWallUpperGallery = new THREE.Mesh(
+    new THREE.BoxGeometry(55, 1.05, 0.5),
+    upperGalleryMaterial,
+  );
+  continuousBackWallUpperGallery.name = "continuousHorizontalBackWallUpperGallery";
+  continuousBackWallUpperGallery.position.set(0, 6.48, -9.48);
+  continuousBackWallUpperGallery.castShadow = true;
+  continuousBackWallUpperGallery.receiveShadow = true;
+  arenaRoot.add(continuousBackWallUpperGallery);
+
+  const continuousBackWallUpperCap = new THREE.Mesh(
+    new THREE.BoxGeometry(55.5, 0.18, 0.58),
+    upperGalleryShadowMaterial,
+  );
+  continuousBackWallUpperCap.name = "continuousHorizontalBackWallUpperCap";
+  continuousBackWallUpperCap.position.set(0, 7.12, -9.47);
+  continuousBackWallUpperCap.castShadow = true;
+  continuousBackWallUpperCap.receiveShadow = true;
+  arenaRoot.add(continuousBackWallUpperCap);
+
+  const rearWallDetailMaterial = new THREE.MeshStandardMaterial({
+    color: 0xb8ae9c,
+    roughness: 0.93,
+    metalness: 0.015,
+    map: proceduralTextures.propStone,
+    normalMap: proceduralTextures.propStoneNormal,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+  });
+  const rearWallStainMaterial = new THREE.MeshBasicMaterial({
+    color: 0x4a3b2d,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const detailFrontZ = -9.05;
+
+  const backWallCoursePositions = [
+    { y: 1.0, width: 54.4, height: 0.13, depth: 0.24 },
+    { y: 2.68, width: 53.8, height: 0.09, depth: 0.18 },
+    { y: 4.34, width: 54.2, height: 0.11, depth: 0.2 },
+    { y: 5.28, width: 54.8, height: 0.16, depth: 0.26 },
+    { y: 6.0, width: 55.2, height: 0.14, depth: 0.24 },
+    { y: 6.96, width: 55.2, height: 0.13, depth: 0.22 },
+  ];
+  for (const course of backWallCoursePositions) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(course.width, course.height, course.depth),
+      rearWallDetailMaterial,
+    );
+    mesh.name = "continuousBackWallStoneCourse";
+    mesh.position.set(0, course.y, detailFrontZ);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    arenaRoot.add(mesh);
+  }
+
+  const rearWallStains = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), rearWallStainMaterial, 42);
+  for (let index = 0; index < rearWallStains.count; index += 1) {
+    const x = -25 + ((index * 7.13) % 50);
+    const y = 0.92 + ((index * 1.37) % 5.75);
+    const w = 0.45 + ((index * 17) % 9) * 0.09;
+    const h = 0.28 + ((index * 11) % 8) * 0.08;
+    tempQuaternion.setFromEuler(new THREE.Euler(0, 0, ((index % 5) - 2) * 0.03));
+    tempMatrix.compose(new THREE.Vector3(x, y, -9.025), tempQuaternion, tempScale.set(w, h, 1));
+    rearWallStains.setMatrixAt(index, tempMatrix);
+  }
+  rearWallStains.instanceMatrix.needsUpdate = true;
+  arenaRoot.add(rearWallStains);
+
+  const continuousBackWallBaseShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(54, 1.2),
+    new THREE.MeshBasicMaterial({
+      color: 0x2d241b,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  continuousBackWallBaseShadow.name = "continuousHorizontalBackWallBaseShadow";
+  continuousBackWallBaseShadow.rotation.x = -Math.PI / 2;
+  continuousBackWallBaseShadow.position.set(0, 0.12, -9.08);
+  arenaRoot.add(continuousBackWallBaseShadow);
 
   const jointMaterial = new THREE.MeshStandardMaterial({
     color: 0x726a5f,
@@ -2971,9 +3088,103 @@ function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth
   }
 }
 
+function buildUpperRearArcade() {
+  const group = new THREE.Group();
+  group.name = 'upper-rear-arcade';
+  group.position.set(0, 0, -22.85);
+
+  const stoneMaterial = new THREE.MeshStandardMaterial({
+    color: 0xc9bdab,
+    roughness: 0.94,
+    metalness: 0.02,
+    map: proceduralTextures.propStone,
+    normalMap: proceduralTextures.propStoneNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+  });
+  const warmStoneMaterial = stoneMaterial.clone();
+  warmStoneMaterial.color.setHex(0xb69f83);
+  const shadowMaterial = new THREE.MeshBasicMaterial({
+    color: 0x1f1711,
+    transparent: true,
+    opacity: 0.7,
+    side: THREE.DoubleSide,
+  });
+
+  const totalWidth = 58;
+  const baseY = 10.05;
+  const bayCount = 14;
+  const bayWidth = totalWidth / bayCount;
+  const openingWidth = bayWidth * 0.66;
+  const postHeight = 2.35;
+  const archRadius = openingWidth * 0.44;
+  const z = 0;
+
+  const lowerBand = new THREE.Mesh(new THREE.BoxGeometry(totalWidth + 2.4, 0.38, 0.72), warmStoneMaterial);
+  lowerBand.position.set(0, baseY - 0.16, z + 0.02);
+  lowerBand.castShadow = true;
+  lowerBand.receiveShadow = true;
+  group.add(lowerBand);
+
+  const upperBand = new THREE.Mesh(new THREE.BoxGeometry(totalWidth + 2.8, 0.54, 0.82), stoneMaterial);
+  upperBand.position.set(0, baseY + postHeight + archRadius + 0.46, z + 0.02);
+  upperBand.castShadow = true;
+  upperBand.receiveShadow = true;
+  group.add(upperBand);
+
+  const roofLip = new THREE.Mesh(new THREE.BoxGeometry(totalWidth + 4.0, 0.22, 1.22), warmStoneMaterial);
+  roofLip.position.set(0, baseY + postHeight + archRadius + 0.9, z - 0.02);
+  roofLip.castShadow = true;
+  roofLip.receiveShadow = true;
+  group.add(roofLip);
+
+  for (let index = 0; index <= bayCount; index += 1) {
+    const x = -totalWidth * 0.5 + index * bayWidth;
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, postHeight, 0.72), stoneMaterial);
+    post.position.set(x, baseY + postHeight * 0.5, z);
+    post.castShadow = true;
+    post.receiveShadow = true;
+    group.add(post);
+
+    const capital = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.16, 0.82), warmStoneMaterial);
+    capital.position.set(x, baseY + postHeight + 0.08, z);
+    capital.castShadow = true;
+    capital.receiveShadow = true;
+    group.add(capital);
+  }
+
+  for (let index = 0; index < bayCount; index += 1) {
+    const x = -totalWidth * 0.5 + bayWidth * (index + 0.5);
+
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(openingWidth * 0.94, postHeight + archRadius * 0.95), shadowMaterial);
+    shadow.position.set(x, baseY + postHeight * 0.52, z + 0.39);
+    group.add(shadow);
+
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(archRadius, 0.16, 8, 24, Math.PI), stoneMaterial);
+    arch.position.set(x, baseY + postHeight, z + 0.42);
+    arch.castShadow = true;
+    arch.receiveShadow = true;
+    group.add(arch);
+
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(openingWidth * 1.06, 0.12, 0.82), warmStoneMaterial);
+    sill.position.set(x, baseY + 0.15, z + 0.03);
+    sill.castShadow = true;
+    sill.receiveShadow = true;
+    group.add(sill);
+
+    const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.46, 0.92), warmStoneMaterial);
+    keystone.position.set(x, baseY + postHeight + archRadius + 0.02, z + 0.04);
+    keystone.castShadow = true;
+    keystone.receiveShadow = true;
+    group.add(keystone);
+  }
+
+  arenaRoot.add(group);
+  return group;
+}
+
 function buildImperialBox() {
   const group = new THREE.Group();
-  group.position.set(0, 0.55, -19.4);
+  group.position.set(0, 2.15, -12.15);
   arenaRoot.add(group);
 
   const stoneMaterial = new THREE.MeshStandardMaterial({
@@ -3000,14 +3211,30 @@ function buildImperialBox() {
     emissiveIntensity: 0.18,
   });
 
-  const base = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.6, 4.8), stoneMaterial);
-  base.position.y = 2.3;
+  const base = new THREE.Mesh(new THREE.BoxGeometry(11.6, 4.35, 4.8), stoneMaterial);
+  base.position.y = 2.18;
   base.castShadow = true;
   base.receiveShadow = true;
   group.add(base);
 
-  const balcony = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.2, 3.2), stoneMaterial);
-  balcony.position.set(0, 5.2, 0.3);
+  const royalFacade = new THREE.Mesh(new THREE.BoxGeometry(9.55, 2.02, 0.42), redMaterial);
+  royalFacade.position.set(0, 3.88, 2.47);
+  royalFacade.castShadow = true;
+  royalFacade.receiveShadow = true;
+  group.add(royalFacade);
+
+  const royalFacadeTop = new THREE.Mesh(new THREE.BoxGeometry(9.75, 0.18, 0.5), goldMaterial);
+  royalFacadeTop.position.set(0, 4.96, 2.48);
+  royalFacadeTop.castShadow = true;
+  group.add(royalFacadeTop);
+
+  const royalFacadeBase = new THREE.Mesh(new THREE.BoxGeometry(9.35, 0.14, 0.44), goldMaterial);
+  royalFacadeBase.position.set(0, 2.82, 2.48);
+  royalFacadeBase.castShadow = true;
+  group.add(royalFacadeBase);
+
+  const balcony = new THREE.Mesh(new THREE.BoxGeometry(7.8, 1.65, 2.7), stoneMaterial);
+  balcony.position.set(0, 5.5, 0.25);
   balcony.castShadow = true;
   balcony.receiveShadow = true;
   group.add(balcony);
@@ -3040,52 +3267,78 @@ function buildImperialBox() {
     group.add(mesh);
   }
 
-  for (const x of [-3.5, -2.15, 2.15, 3.5]) {
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 3.1, 18), stoneMaterial);
-    column.position.set(x, 5.2, 1.55);
+  for (const x of [-4.32, 4.32]) {
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 3.32, 20), goldMaterial);
+    column.position.set(x, 6.12, 2.08);
     column.castShadow = true;
     group.add(column);
+
+    const capital = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.46), goldMaterial);
+    capital.position.set(x, 7.84, 2.08);
+    capital.castShadow = true;
+    group.add(capital);
+
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.44), goldMaterial);
+    foot.position.set(x, 4.42, 2.08);
+    foot.castShadow = true;
+    group.add(foot);
   }
 
-  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.35, 4.2), redMaterial);
-  canopyRoof.position.set(0, 7.45, 0.1);
+  const parapet = new THREE.Mesh(new THREE.BoxGeometry(8.7, 0.22, 0.35), redMaterial);
+  parapet.position.set(0, 5.05, 2.08);
+  parapet.castShadow = true;
+  group.add(parapet);
+
+  const parapetTrim = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.08, 0.42), goldMaterial);
+  parapetTrim.position.set(0, 5.2, 2.08);
+  parapetTrim.castShadow = true;
+  group.add(parapetTrim);
+
+  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(9.95, 0.28, 3.95), redMaterial);
+  canopyRoof.position.set(0, 7.9, 0.38);
   canopyRoof.castShadow = true;
   group.add(canopyRoof);
 
-  const canopyFront = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 1.4, 28, 16), redMaterial);
-  canopyFront.position.set(0, 6.8, 1.78);
+  const canopyFringe = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.1, 0.16), goldMaterial);
+  canopyFringe.position.set(0, 7.72, 2.38);
+  canopyFringe.castShadow = true;
+  group.add(canopyFringe);
+
+  const canopyFront = new THREE.Mesh(new THREE.PlaneGeometry(9.95, 0.46, 28, 8), redMaterial);
+  canopyFront.position.set(0, 7.46, 2.45);
   canopyFront.userData.base = Float32Array.from(canopyFront.geometry.attributes.position.array);
   canopyFront.userData.phase = 0.7;
-  canopyFront.userData.amplitude = 0.16;
+  canopyFront.userData.amplitude = 0.08;
   group.add(canopyFront);
 
-  const banner = new THREE.Mesh(new THREE.PlaneGeometry(8, 1.15, 30, 8), redMaterial);
-  banner.position.set(0, 5.25, 1.96);
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(9.35, 1.72, 30, 8), redMaterial);
+  banner.position.set(0, 3.9, 2.72);
   banner.userData.base = Float32Array.from(banner.geometry.attributes.position.array);
   banner.userData.phase = 0.28;
+  banner.userData.amplitude = 0.04;
   group.add(banner);
 
   for (const side of [-1, 1]) {
     const sideDrape = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.45, 5.6, 10, 20),
+      new THREE.PlaneGeometry(0.46, 4, 8, 16),
       redMaterial,
     );
-    sideDrape.position.set(side * 4.35, 4.95, 1.65);
-    sideDrape.rotation.y = side * Math.PI * 0.12;
+    sideDrape.position.set(side * 4.82, 5.52, 2.22);
+    sideDrape.rotation.y = side * Math.PI * 0.06;
     sideDrape.userData.base = Float32Array.from(sideDrape.geometry.attributes.position.array);
     sideDrape.userData.phase = 0.9 + side * 0.45;
-    sideDrape.userData.amplitude = 0.1;
+    sideDrape.userData.amplitude = 0.08;
     group.add(sideDrape);
   }
 
   for (const side of [-1, 1]) {
-    const standardPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 5.6, 10), goldMaterial);
-    standardPole.position.set(side * 4.65, 5.15, 1.8);
+    const standardPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 5.3, 10), goldMaterial);
+    standardPole.position.set(side * 4.88, 5.92, 2.28);
     standardPole.castShadow = true;
     group.add(standardPole);
 
-    const standardTop = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 18), goldMaterial);
-    standardTop.position.set(side * 4.65, 7.88, 1.8);
+    const standardTop = new THREE.Mesh(new THREE.SphereGeometry(0.16, 18, 18), goldMaterial);
+    standardTop.position.set(side * 4.88, 8.56, 2.28);
     group.add(standardTop);
   }
 
@@ -3115,9 +3368,13 @@ function buildImperialBox() {
     group.add(spectator);
   }
 
-  const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.12, 24), goldMaterial);
+  const emblemRing = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 10, 24), goldMaterial);
+  emblemRing.position.set(0, 3.9, 2.76);
+  group.add(emblemRing);
+
+  const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 20), goldMaterial);
   emblem.rotation.x = Math.PI / 2;
-  emblem.position.set(0, 4.88, 2.53);
+  emblem.position.set(0, 3.9, 2.77);
   group.add(emblem);
 
   return { canopyFront, banner, group };
@@ -3589,6 +3846,10 @@ function buildCrowd() {
           row,
           widthJitter,
           waveBias: 0.75 + Math.random() * 0.65,
+          responseChance: isCard ? 0.24 + Math.random() * 0.34 : seated ? 0.18 + Math.random() * 0.3 : 0.34 + Math.random() * 0.42,
+          responseDelay: Math.random() * 0.42,
+          responseGroup: Math.floor(Math.random() * 7),
+          cheerOffset: Math.random() * 2.4,
           armLift: 0.82 + Math.random() * 0.44,
           skinHex: [0xc99566, 0xd7ab7c, 0x9b6f4a, 0xe0bd8d, 0x7c5436, 0xb37e52][(row + segment * 2) % 6],
           tunicHex: (() => {
@@ -3617,11 +3878,11 @@ function buildCrowd() {
   const nearData = populateLayer({
     rows: nearRows,
     perRow: nearPerRow,
-    // tracks the seat tiers (seat row r: radius 20.5 + 0.78r, top 0.95 + 0.63r)
-    // so spectators stand on the stone instead of hovering in front of it
+    // Lift spectators above the fighter back wall; the lower stone tiers stay
+    // as architectural support instead of competing with the combat plane.
     radiusXStart: 20.65,
     radiusZStart: 13.95,
-    baseYStart: 1.38,
+    baseYStart: 7.72,
     radiusXStep: 0.78,
     radiusZStep: 0.68,
     baseYStep: 0.63,
@@ -3636,7 +3897,7 @@ function buildCrowd() {
     perRow: farPerRow,
     radiusXStart: 25.8,
     radiusZStart: 17.9,
-    baseYStart: 5.46,
+    baseYStart: 10.35,
     radiusXStep: 0.74,
     radiusZStep: 0.58,
     baseYStep: 0.66,
@@ -3837,6 +4098,10 @@ function buildGateDepthDressings() {
 }
 
 function buildDiscardedProps() {
+  // Loose floor debris is disabled: it was reading as accidental clutter near
+  // the gates and competing with the clean contact floor.
+  return;
+
   // Battle debris lies flat in the sand: dropped shields, splintered planks,
   // and half-buried stones — nothing stands upright to catch the eye.
   const props = [
@@ -3975,56 +4240,192 @@ function buildDiscardedProps() {
   arenaRoot.add(chains);
 }
 
-function buildGuards() {
-  // Gate sentries: tunic, head, bronze helmet, and a spear — small composed
-  // figures instead of bare red capsules.
+const ARENA_GUARD_POSTS = [
+  { x: -10.8, z: -8.6, yaw: 0.7, side: 1 },
+  { x: -8.9, z: -10.2, yaw: 0.3, side: -1 },
+  { x: 10.7, z: -8.7, yaw: -0.7, side: -1 },
+  { x: 8.8, z: -10.2, yaw: -0.3, side: 1 },
+];
+
+function buildGuardSpear({ scale = 1, handSide = 1 } = {}) {
+  const group = new THREE.Group();
+  const wood = new THREE.MeshStandardMaterial({ color: 0x4a321f, roughness: 0.9, metalness: 0.01 });
+  const iron = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.36, metalness: 0.82 });
+  const bronze = new THREE.MeshStandardMaterial({ color: 0x9a6c31, roughness: 0.44, metalness: 0.7 });
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024 * scale, 0.024 * scale, 2.9 * scale, 8), wood);
+  shaft.position.y = 1.48 * scale;
+  group.add(shaft);
+
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.055 * scale, 0.26 * scale, 8), iron);
+  tip.position.y = 3.06 * scale;
+  group.add(tip);
+
+  const butt = new THREE.Mesh(new THREE.ConeGeometry(0.038 * scale, 0.16 * scale, 8), bronze);
+  butt.rotation.x = Math.PI;
+  butt.position.y = -0.04 * scale;
+  group.add(butt);
+
+  group.position.set(handSide * 0.32 * scale, 0.02 * scale, 0.04 * scale);
+  group.rotation.z = handSide * 0.035;
+  group.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+  });
+  return group;
+}
+
+function buildProceduralArenaGuard({ side = 1 } = {}) {
+  // Same silhouette language as the gladiator fallback: separated torso, arms,
+  // knees, sandals, armor, and cloth, but dressed as arena security.
   const tunic = new THREE.MeshStandardMaterial({ color: 0x6e2a20, roughness: 0.92, metalness: 0.02 });
+  const cloak = new THREE.MeshStandardMaterial({ color: 0x471b18, roughness: 0.88, metalness: 0.01, side: THREE.DoubleSide });
   const skin = new THREE.MeshStandardMaterial({ color: 0xbb8154, roughness: 0.85, metalness: 0 });
-  const helm = new THREE.MeshStandardMaterial({ color: 0x8d7244, roughness: 0.42, metalness: 0.72 });
-  const wood = new THREE.MeshStandardMaterial({ color: 0x53371f, roughness: 0.92, metalness: 0.01 });
-  const iron = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.38, metalness: 0.82 });
+  const bronze = new THREE.MeshPhysicalMaterial({ color: 0xa87937, roughness: 0.42, metalness: 0.72, clearcoat: 0.08 });
+  const leather = new THREE.MeshStandardMaterial({ color: 0x442819, roughness: 0.86, metalness: 0.04 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x4d3328, roughness: 0.58, metalness: 0.55 });
 
-  const positions = [
-    [-10.8, -8.6, 0.7],
-    [-8.9, -10.2, 0.3],
-    [10.7, -8.7, -0.7],
-    [8.8, -10.2, -0.3],
-  ];
+  const guard = new THREE.Group();
+  guard.name = "proceduralArenaGuard";
 
-  for (const [x, z, yaw] of positions) {
-    const guard = new THREE.Group();
+  const torso = new THREE.Group();
+  torso.position.y = 0.08;
+  guard.add(torso);
 
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.23, 0.95, 4, 10), tunic);
-    body.position.y = 1.0;
-    body.scale.set(1.12, 1, 0.82);
-    guard.add(body);
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.78, 5, 12), skin);
+  body.position.y = 1.08;
+  body.scale.set(1.12, 1, 0.78);
+  torso.add(body);
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), skin);
-    head.position.y = 1.78;
-    guard.add(head);
+  const cuirass = new THREE.Mesh(new THREE.CapsuleGeometry(0.255, 0.56, 4, 12), bronze);
+  cuirass.position.y = 1.18;
+  cuirass.scale.set(1.08, 1, 0.68);
+  torso.add(cuirass);
 
-    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.175, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), helm);
-    helmet.position.y = 1.83;
-    guard.add(helmet);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.026, 8, 18), darkMetal);
+  belt.rotation.x = Math.PI / 2;
+  belt.position.y = 0.82;
+  torso.add(belt);
 
-    const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.9, 8), wood);
-    spear.position.set(0.34, 1.5, 0.04);
-    guard.add(spear);
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.24, 0.42, 14), tunic);
+  skirt.position.y = 0.64;
+  torso.add(skirt);
 
-    const spearTip = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.24, 8), iron);
-    spearTip.position.set(0.34, 3.05, 0.04);
-    guard.add(spearTip);
-
-    guard.position.set(x, 0.06, z);
-    guard.rotation.y = yaw;
-    guard.traverse((child) => {
-      if (child.isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
-      }
-    });
-    arenaRoot.add(guard);
+  for (const offset of [-0.15, 0, 0.15]) {
+    const flap = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.36, 0.026), tunic);
+    flap.position.set(offset, 0.42, 0.18);
+    flap.rotation.x = -0.12;
+    torso.add(flap);
   }
+
+  const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 1.04, 2, 8), cloak);
+  cape.position.set(0, 0.95, -0.22);
+  cape.rotation.x = 0.14;
+  torso.add(cape);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), skin);
+  head.position.y = 1.72;
+  torso.add(head);
+
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.6), bronze);
+  helmet.position.y = 1.78;
+  torso.add(helmet);
+
+  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.24, 0.36), tunic);
+  crest.position.y = 1.98;
+  torso.add(crest);
+
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.048, 0.07), darkMetal);
+  visor.position.set(0, 1.7, 0.14);
+  torso.add(visor);
+
+  for (const armSide of [-1, 1]) {
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), bronze);
+    shoulder.position.set(armSide * 0.34, 1.28, 0.02);
+    shoulder.scale.set(1.18, 0.82, 1);
+    torso.add(shoulder);
+
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.34, 4, 8), skin);
+    upper.position.set(armSide * 0.42, 1.04, 0.03);
+    upper.rotation.z = armSide * 0.18;
+    torso.add(upper);
+
+    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.34, 4, 8), skin);
+    forearm.position.set(armSide * 0.45, 0.74, 0.05);
+    forearm.rotation.z = armSide * -0.06;
+    torso.add(forearm);
+
+    const bracer = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.064, 0.13, 10), leather);
+    bracer.position.set(armSide * 0.46, 0.63, 0.05);
+    torso.add(bracer);
+  }
+
+  const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.055, 22), tunic);
+  shield.rotation.set(Math.PI / 2, 0, 0);
+  shield.position.set(-side * 0.45, 0.92, 0.24);
+  torso.add(shield);
+  const shieldRim = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.018, 8, 22), bronze);
+  shieldRim.position.z = 0.034;
+  shield.add(shieldRim);
+  const shieldBoss = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 8), bronze);
+  shieldBoss.position.z = 0.05;
+  shieldBoss.scale.z = 0.45;
+  shield.add(shieldBoss);
+
+  guard.add(buildGuardSpear({ handSide: side }));
+
+  for (const legSide of [-1, 1]) {
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.42, 4, 8), skin);
+    thigh.position.set(legSide * 0.14, 0.46, 0.02 + legSide * 0.02);
+    thigh.rotation.z = legSide * 0.1;
+    torso.add(thigh);
+
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), skin);
+    knee.position.set(legSide * 0.16, 0.22, 0.04);
+    knee.scale.set(1, 0.76, 0.86);
+    torso.add(knee);
+
+    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.42, 4, 8), skin);
+    calf.position.set(legSide * 0.17, 0.0, 0.03);
+    calf.rotation.z = legSide * -0.06;
+    torso.add(calf);
+
+    const greave = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.28, 0.075), bronze);
+    greave.position.set(legSide * 0.17, 0.04, 0.08);
+    torso.add(greave);
+
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), leather);
+    foot.position.set(legSide * 0.18, -0.27, 0.13);
+    foot.scale.set(1.75, 0.34, 0.68);
+    foot.rotation.y = legSide * 0.28;
+    torso.add(foot);
+  }
+
+  guard.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+  });
+
+  return guard;
+}
+
+function buildGuards() {
+  const group = new THREE.Group();
+  group.name = "arenaSecurityGuards";
+
+  for (const post of ARENA_GUARD_POSTS) {
+    const guard = buildProceduralArenaGuard({ side: post.side });
+    guard.position.set(post.x, GAME.sandSurfaceY + 0.05, post.z);
+    guard.rotation.y = post.yaw;
+    group.add(guard);
+  }
+
+  arenaRoot.add(group);
+  return group;
 }
 
 function buildDust() {
@@ -4100,7 +4501,7 @@ function buildImpactEffects() {
   const blood = new THREE.Points(
     bloodGeometry,
     new THREE.PointsMaterial({
-      color: 0x760d09,
+      color: 0xa1120c,
       map: softDiscTexture,
       size: 0.21,
       transparent: true,
@@ -4179,7 +4580,23 @@ function buildImpactEffects() {
   bodySplash.renderOrder = 999;
   arenaRoot.add(bodySplash);
 
-  return { sparks, sparkData, sparkCount, blood, bloodData, bloodCount, grit, gritData, gritCount, dustRing, flash, bodySplash };
+  const bloodFloorMarks = buildBloodFloorMarks();
+
+  return {
+    sparks,
+    sparkData,
+    sparkCount,
+    blood,
+    bloodData,
+    bloodCount,
+    bloodFloorMarks,
+    grit,
+    gritData,
+    gritCount,
+    dustRing,
+    flash,
+    bodySplash,
+  };
 }
 
 function spawnBurstParticles(
@@ -4319,33 +4736,34 @@ function updateBurstParticles(points, data, dt, { gravity, drag, killY, bounce =
 }
 
 function buildGroundPuffs() {
-  return [];
-
   const puffs = [];
+  const geometry = new THREE.PlaneGeometry(1, 1);
 
-  for (let index = 0; index < 34; index += 1) {
-    const puff = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.4, 1.4),
-      new THREE.MeshBasicMaterial({
-        color: 0xd8aa72,
-        map: smokeTexture,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    );
-    puff.rotation.x = -Math.PI / 2;
-    puff.position.y = GAME.sandSurfaceY + 0.04;
-    arenaRoot.add(puff);
+  for (let index = 0; index < 64; index += 1) {
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xd9b985,
+      map: smokeTexture,
+      transparent: true,
+      opacity: 0,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.visible = false;
+    mesh.renderOrder = -62;
+    arenaRoot.add(mesh);
     puffs.push({
-      mesh: puff,
-      age: 1,
+      mesh,
+      age: 999,
       life: 1,
       rise: 0,
       driftX: 0,
       driftZ: 0,
-      baseScale: 1,
+      spin: 0,
+      baseScaleX: 1,
+      baseScaleY: 1,
+      baseOpacity: 0,
     });
   }
 
@@ -4359,14 +4777,18 @@ function spawnGroundPuff(puffs, x, z, strength) {
   }
 
   puff.age = 0;
-  puff.life = 0.34 + strength * 0.16;
-  puff.rise = 0.28 + strength * 0.22;
-  puff.driftX = (Math.random() - 0.5) * 0.9;
-  puff.driftZ = (Math.random() - 0.5) * 0.55;
-  puff.baseScale = 0.7 + strength * 0.9;
-  puff.mesh.position.set(x, GAME.sandSurfaceY + 0.05, z);
-  puff.mesh.material.opacity = 0.3 + strength * 0.16;
-  puff.mesh.scale.setScalar(puff.baseScale);
+  puff.life = 0.42 + strength * 0.22;
+  puff.rise = 0.22 + strength * 0.28;
+  puff.driftX = (Math.random() - 0.5) * (0.32 + strength * 0.62);
+  puff.driftZ = -0.16 + (Math.random() - 0.5) * (0.28 + strength * 0.42);
+  puff.spin = (Math.random() - 0.5) * 1.4;
+  puff.baseScaleX = 0.44 + strength * 0.92;
+  puff.baseScaleY = 0.3 + strength * 0.68;
+  puff.baseOpacity = clamp(0.22 + strength * 0.2, 0.16, 0.46);
+  puff.mesh.visible = true;
+  puff.mesh.position.set(x + (Math.random() - 0.5) * 0.16, GAME.sandSurfaceY + 0.075, z + (Math.random() - 0.5) * 0.1);
+  puff.mesh.material.opacity = puff.baseOpacity;
+  puff.mesh.scale.set(puff.baseScaleX, puff.baseScaleY, 1);
 }
 
 function updateGroundPuffs(puffs, dt) {
@@ -4375,31 +4797,167 @@ function updateGroundPuffs(puffs, dt) {
     if (puff.age >= puff.life || puff.age < 0) {
       puff.age = puff.life;
       puff.mesh.material.opacity = 0;
+      puff.mesh.visible = false;
       continue;
     }
 
     const progress = puff.age / puff.life;
-    const fade = 1 - progress;
+    const fade = Math.pow(1 - progress, 1.35);
     puff.mesh.position.x += puff.driftX * dt;
     puff.mesh.position.z += puff.driftZ * dt;
     puff.mesh.position.y = GAME.sandSurfaceY + 0.05 + progress * puff.rise;
-    puff.mesh.material.opacity = fade * 0.34;
-    puff.mesh.scale.setScalar(puff.baseScale + progress * 1.2);
+    puff.mesh.quaternion.copy(camera.quaternion);
+    puff.mesh.rotation.z += puff.spin * dt;
+    puff.mesh.material.opacity = puff.baseOpacity * fade;
+    puff.mesh.scale.set(puff.baseScaleX + progress * 1.65, puff.baseScaleY + progress * 1.25, 1);
   }
 }
 
 function buildSandMarks() {
-  return [];
+  const marks = [];
+  const geometry = new THREE.PlaneGeometry(1, 1);
+
+  for (let index = 0; index < 96; index += 1) {
+    const material = new THREE.MeshBasicMaterial({
+      color: 0x6c492b,
+      map: footprintTexture,
+      transparent: true,
+      opacity: 0,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mark = new THREE.Mesh(geometry, material);
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.y = GAME.sandSurfaceY + 0.004;
+    mark.renderOrder = -82;
+    mark.visible = false;
+    arenaRoot.add(mark);
+    marks.push({
+      mesh: mark,
+      age: 999,
+      life: 1,
+      kind: "footprint",
+      baseOpacity: 0,
+      baseScaleX: 1,
+      baseScaleY: 1,
+    });
+  }
+
+  return marks;
+}
+
+function buildBloodFloorMarks() {
+  const marks = [];
+  const geometry = new THREE.PlaneGeometry(1, 1);
+
+  for (let index = 0; index < 120; index += 1) {
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: index % 3 === 0 ? bloodSpatterTexture : bloodDropTexture,
+      transparent: true,
+      opacity: 0,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mark = new THREE.Mesh(geometry, material);
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.y = GAME.sandSurfaceY + 0.006;
+    mark.renderOrder = -80;
+    mark.visible = false;
+    arenaRoot.add(mark);
+    marks.push({
+      mesh: mark,
+      age: 999,
+      life: 1,
+      baseOpacity: 0,
+      baseScaleX: 1,
+      baseScaleY: 1,
+      settle: 1,
+    });
+  }
+
+  return marks;
+}
+
+const BLOOD_FLOOR_DRY_SECONDS = 22;
+
+function spawnBloodFloorMark(marks, x, z, direction = 1, strength = 0.5, kind = "drop") {
+  if (!marks?.length) {
+    return;
+  }
+
+  const mark =
+    marks.find((candidate) => candidate.age >= candidate.life) ??
+    marks.reduce((oldest, candidate) => (candidate.age > oldest.age ? candidate : oldest), marks[0]);
+
+  const smear = kind === "smear";
+  const splash = kind === "splash";
+  mark.age = 0;
+  mark.life = Infinity;
+  mark.baseOpacity = clamp((splash ? 0.78 : smear ? 0.7 : 0.62) + strength * 0.18, 0.44, 0.92);
+  mark.baseScaleX = (splash ? 0.62 : smear ? 0.46 : 0.16) + strength * (splash ? 0.42 : smear ? 0.32 : 0.2);
+  mark.baseScaleY = (splash ? 0.38 : smear ? 0.18 : 0.12) + strength * (splash ? 0.26 : smear ? 0.16 : 0.12);
+  mark.settle = 1.02 + Math.random() * 0.08;
+  mark.mesh.position.set(x, GAME.sandSurfaceY + 0.006 + Math.random() * 0.002, z);
+  mark.mesh.rotation.set(-Math.PI / 2, 0, direction > 0 ? -Math.PI / 2 : Math.PI / 2);
+  mark.mesh.rotation.z += (Math.random() - 0.5) * (splash ? 1.4 : 0.7);
+  mark.mesh.material.map = splash || smear ? bloodSpatterTexture : bloodDropTexture;
+  mark.mesh.material.opacity = mark.baseOpacity;
+  mark.mesh.scale.set(mark.baseScaleX, mark.baseScaleY, 1);
+  mark.mesh.visible = true;
+}
+
+function spawnBloodFloorSplash(marks, x, z, direction = 1, strength = 1) {
+  if (!marks?.length) {
+    return;
+  }
+
+  spawnBloodFloorMark(marks, x + direction * 0.25, z, direction, 0.75 + strength * 0.35, "splash");
+  const smearCount = Math.round(3 + strength * 3);
+  for (let index = 0; index < smearCount; index += 1) {
+    const travel = Math.pow(Math.random(), 0.65) * (0.75 + strength * 1.2);
+    const fan = (Math.random() - 0.5) * (0.45 + travel * 0.45);
+    spawnBloodFloorMark(marks, x + direction * (0.2 + travel), z + fan, direction, 0.42 + Math.random() * 0.5, "smear");
+  }
+}
+
+function updateBloodFloorMarks(marks, dt) {
+  for (const mark of marks) {
+    if (mark.age >= mark.life) {
+      mark.mesh.visible = false;
+      mark.mesh.material.opacity = 0;
+      continue;
+    }
+
+    mark.age += dt;
+    const progress = clamp(mark.age / BLOOD_FLOOR_DRY_SECONDS, 0, 1);
+    const darken = 1 - smoothstep(0.08, 0.5, progress) * 0.16;
+    const dryMatte = 1 - smoothstep(0.4, 1, progress) * 0.08;
+    mark.mesh.material.opacity = mark.baseOpacity * dryMatte;
+    mark.mesh.material.color.setRGB(0.95 * darken, 0.055 * darken, 0.04 * darken);
+    const settle = mix(1, mark.settle, smoothstep(0, 0.22, progress));
+    mark.mesh.scale.set(mark.baseScaleX * settle, mark.baseScaleY * settle, 1);
+  }
+}
+
+function clearBloodFloorMarks(marks) {
+  for (const mark of marks ?? []) {
+    mark.age = mark.life;
+    mark.mesh.visible = false;
+    mark.mesh.material.opacity = 0;
+  }
 }
 
 function markConfig(kind, strength) {
   if (kind === "scuff") {
     return {
       texture: scuffTexture,
-      width: 0.72 + strength * 0.34,
-      length: 0.28 + strength * 0.16,
-      opacity: 0.12 + strength * 0.07,
-      life: 13 + strength * 5,
+      width: 0.88 + strength * 0.42,
+      length: 0.36 + strength * 0.18,
+      opacity: 0.16 + strength * 0.08,
+      life: 24 + strength * 7,
       color: 0x6d4828,
     };
   }
@@ -4409,8 +4967,8 @@ function markConfig(kind, strength) {
       texture: impactSandTexture,
       width: 0.95 + strength * 0.38,
       length: 0.62 + strength * 0.28,
-      opacity: 0.14 + strength * 0.08,
-      life: 18 + strength * 6,
+      opacity: 0.18 + strength * 0.08,
+      life: 28 + strength * 7,
       color: 0x624023,
     };
   }
@@ -4421,7 +4979,7 @@ function markConfig(kind, strength) {
       width: 0.74 + strength * 0.38,
       length: 0.46 + strength * 0.24,
       opacity: 0.7 + strength * 0.12,
-      life: 180 + strength * 30,
+      life: Infinity,
       color: 0xffffff,
     };
   }
@@ -4432,7 +4990,7 @@ function markConfig(kind, strength) {
       width: 0.18 + strength * 0.34,
       length: 0.14 + strength * 0.3,
       opacity: 0.72 + strength * 0.16,
-      life: 180 + strength * 24,
+      life: Infinity,
       color: 0xffffff,
     };
   }
@@ -4442,18 +5000,18 @@ function markConfig(kind, strength) {
       texture: impactSandTexture,
       width: 0.74 + strength * 0.24,
       length: 0.48 + strength * 0.18,
-      opacity: 0.12 + strength * 0.06,
-      life: 12 + strength * 5,
+      opacity: 0.16 + strength * 0.07,
+      life: 22 + strength * 6,
       color: 0x684527,
     };
   }
 
   return {
     texture: footprintTexture,
-    width: 0.28 + strength * 0.08,
-    length: 0.58 + strength * 0.12,
-    opacity: 0.1 + strength * 0.06,
-    life: 10 + strength * 4,
+    width: 0.34 + strength * 0.1,
+    length: 0.7 + strength * 0.16,
+    opacity: 0.14 + strength * 0.07,
+    life: 26 + strength * 8,
     color: 0x6c492b,
   };
 }
@@ -4477,7 +5035,7 @@ function spawnSandMark(marks, x, z, facing, kind = "footprint", strength = 1, la
   mark.life = config.life;
   mark.baseOpacity = config.opacity;
   mark.kind = kind;
-  mark.mesh.position.set(x, GAME.sandSurfaceY - 0.006, z + lateral);
+  mark.mesh.position.set(x, GAME.sandSurfaceY + 0.004 + Math.random() * 0.002, z + lateral);
   mark.mesh.rotation.set(-Math.PI / 2, 0, (facing === 1 ? -Math.PI / 2 : Math.PI / 2) + jitter);
   mark.baseScaleX = config.width * (0.92 + Math.random() * 0.16);
   mark.baseScaleY = config.length * (0.9 + Math.random() * 0.18);
@@ -4486,40 +5044,7 @@ function spawnSandMark(marks, x, z, facing, kind = "footprint", strength = 1, la
   mark.mesh.material.color.setHex(config.color);
   mark.mesh.material.opacity = config.opacity;
   mark.mesh.material.needsUpdate = true;
-}
-
-function spawnBloodGroundSplatter(marks, x, z, direction, strength = 1) {
-  if (!marks) {
-    return;
-  }
-
-  const smearCount = Math.round(2 + strength * 2);
-  for (let index = 0; index < smearCount; index += 1) {
-    const throwX = direction * (0.32 + Math.random() * (1.0 + strength * 0.7));
-    const spreadZ = (Math.random() - 0.5) * (0.7 + strength * 0.8);
-    spawnSandMark(
-      marks,
-      x + throwX,
-      z + spreadZ,
-      direction,
-      "blood",
-      0.48 + Math.random() * 0.45 + strength * 0.16,
-    );
-  }
-
-  const dropCount = Math.round(8 + strength * 9);
-  for (let index = 0; index < dropCount; index += 1) {
-    const travel = Math.pow(Math.random(), 0.72) * (1.4 + strength * 2.2);
-    const fan = (Math.random() - 0.5) * (0.7 + travel * 0.34);
-    spawnSandMark(
-      marks,
-      x + direction * (0.22 + travel),
-      z + fan,
-      direction,
-      "bloodDrop",
-      0.22 + Math.random() * 0.56,
-    );
-  }
+  mark.mesh.visible = true;
 }
 
 function updateSandMarks(marks, dt) {
@@ -4527,12 +5052,13 @@ function updateSandMarks(marks, dt) {
     mark.age += dt;
     if (mark.age >= mark.life) {
       mark.mesh.material.opacity = 0;
+      mark.mesh.visible = false;
       continue;
     }
 
-    const progress = mark.age / mark.life;
     const bloodLike = mark.kind === "blood" || mark.kind === "bloodDrop";
-    const fade = bloodLike ? 1 - Math.pow(progress, 3.4) * 0.18 : 1 - Math.pow(progress, 1.7);
+    const progress = bloodLike ? clamp(mark.age / BLOOD_FLOOR_DRY_SECONDS, 0, 1) : mark.age / mark.life;
+    const fade = bloodLike ? 1 - smoothstep(0.4, 1, progress) * 0.08 : 1 - Math.pow(progress, 1.7);
     const settle = mark.kind === "footprint" ? 1 : bloodLike ? 1 + progress * 0.018 : 1 + progress * 0.06;
     mark.mesh.material.opacity = mark.baseOpacity * fade;
     mark.mesh.scale.set(mark.baseScaleX * settle, mark.baseScaleY * settle, 1);
@@ -4543,6 +5069,7 @@ function clearSandMarks(marks) {
   for (const mark of marks) {
     mark.age = mark.life;
     mark.mesh.material.opacity = 0;
+    mark.mesh.visible = false;
   }
 }
 
@@ -4721,6 +5248,7 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
   );
   weaponTrail.position.set(1.36 * side, -0.06, -0.12);
   weaponTrail.rotation.set(0, 0, Math.PI / 2);
+  weaponTrail.visible = ENABLE_SWORD_TRAIL;
   swordArm.add(weaponTrail);
 
   const shieldArm = new THREE.Group();
@@ -4780,6 +5308,25 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
   const rightGreave = leftGreave.clone();
   rightLeg.add(rightGreave);
 
+  for (const [legGroup, kneeSide] of [
+    [leftLeg, -1],
+    [rightLeg, 1],
+  ]) {
+    const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 12), skin);
+    kneeJoint.name = kneeSide < 0 ? "fallbackLeftKneeJoint" : "fallbackRightKneeJoint";
+    kneeJoint.position.set(0, -1.2, 0.035);
+    kneeJoint.scale.set(1.08, 0.72, 0.92);
+    kneeJoint.castShadow = true;
+    legGroup.add(kneeJoint);
+
+    const patella = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 8), skin);
+    patella.name = kneeSide < 0 ? "fallbackLeftPatella" : "fallbackRightPatella";
+    patella.position.set(0, -1.18, 0.19);
+    patella.scale.set(1.15, 0.48, 0.36);
+    patella.castShadow = true;
+    legGroup.add(patella);
+  }
+
   for (const [legGroup, footSide] of [
     [leftLeg, -1],
     [rightLeg, 1],
@@ -4816,22 +5363,22 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
 
     // Rounded human foot over a thin dark caliga sole. Ovals and toe beads are
     // deliberately readable at the game camera distance; boxes read as hooves.
-    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), footLeather, [0.25, -0.15, 0], null).scale.set(5.1, 0.16, 1.28);
-    addFootMesh(new THREE.SphereGeometry(0.16, 22, 12), skin, [0.3, -0.075, 0], null).scale.set(3.75, 0.32, 0.96);
-    addFootMesh(new THREE.SphereGeometry(0.125, 18, 10), skin, [0.78, -0.06, 0], null).scale.set(1.42, 0.34, 1.46);
-    addFootMesh(new THREE.SphereGeometry(0.11, 14, 10), skin, [-0.26, -0.074, 0], null).scale.set(1.12, 0.4, 0.82);
+    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), footLeather, [0.25, -0.15, 0], null).scale.set(5.15, 0.13, 1.18);
+    addFootMesh(new THREE.SphereGeometry(0.16, 22, 12), skin, [0.18, -0.075, footSide * -0.018], null).scale.set(3.25, 0.28, 0.72);
+    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), skin, [0.58, -0.065, footSide * -0.008], null).scale.set(2.05, 0.3, 1.2);
+    addFootMesh(new THREE.SphereGeometry(0.11, 14, 10), skin, [-0.28, -0.074, footSide * 0.012], null).scale.set(1.16, 0.34, 0.72);
 
-    const toeOffsets = [-0.13, -0.066, 0, 0.066, 0.13];
+    const toeOffsets = [footSide * -0.132, footSide * -0.068, 0, footSide * 0.052, footSide * 0.094];
     const toeScales = [
-      [0.64, 0.46, 0.5],
-      [0.76, 0.55, 0.58],
-      [0.82, 0.6, 0.62],
-      [0.72, 0.52, 0.56],
-      [0.58, 0.42, 0.46],
+      [0.9, 0.54, 0.72],
+      [0.78, 0.5, 0.62],
+      [0.68, 0.44, 0.54],
+      [0.58, 0.38, 0.46],
+      [0.48, 0.32, 0.38],
     ];
     for (let toeIndex = 0; toeIndex < toeOffsets.length; toeIndex += 1) {
-      addFootMesh(new THREE.SphereGeometry(0.1, 12, 8), skin, [1.06, 0.035, toeOffsets[toeIndex]], null).scale.set(...toeScales[toeIndex]);
-      addFootMesh(new THREE.SphereGeometry(0.046, 8, 6), toenail, [1.13, 0.08, toeOffsets[toeIndex]], null).scale.set(1.1, 0.2, 0.72);
+      addFootMesh(new THREE.SphereGeometry(0.1, 12, 8), skin, [1.05 - toeIndex * 0.018, 0.035, toeOffsets[toeIndex]], null).scale.set(...toeScales[toeIndex]);
+      addFootMesh(new THREE.SphereGeometry(0.046, 8, 6), toenail, [1.12 - toeIndex * 0.018, 0.08, toeOffsets[toeIndex]], null).scale.set(1.02, 0.18, 0.58);
     }
 
     for (const [strapX, strapLength] of [
@@ -4879,25 +5426,27 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
   root.add(arenaMarker);
 
   const groundShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(1.16, 28),
+    new THREE.CircleGeometry(1.34, 36),
     new THREE.MeshBasicMaterial({
-      color: 0x27170e,
+      color: 0x1f1209,
       map: softDiscTexture,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.34,
       depthWrite: false,
+      depthTest: true,
     }),
   );
   groundShadow.rotation.x = -Math.PI / 2;
   groundShadow.position.y = 0.04;
-  groundShadow.visible = false;
+  groundShadow.renderOrder = -97;
+  groundShadow.visible = true;
   root.add(groundShadow);
 
   const accentLight = new THREE.PointLight(accentColor, 0.75, 7, 2);
   accentLight.position.set(0, 2.8, 0.8);
   root.add(accentLight);
 
-  root.scale.setScalar(1.18);
+  root.scale.setScalar(FIGHTER_VISUAL_SCALE);
   const motion = createMotionState();
 
   return {
@@ -5140,6 +5689,23 @@ function clampShieldArmPose(node) {
   node.rotation.z = clamp(node.rotation.z, -1.0, 0.28);
 }
 
+function clampShieldElbowPose(node) {
+  if (!node?.rotation) {
+    return;
+  }
+
+  // The shield is strapped to this forearm. Deep flexion pulls the shield
+  // through the chest, so keep the elbow in a braced outside-forearm cone.
+  node.rotation.x = clamp(node.rotation.x, -1.28, -0.18);
+  node.rotation.y = clamp(node.rotation.y, -0.08, 0.18);
+  node.rotation.z = clamp(node.rotation.z, -0.16, 0.16);
+}
+
+function clampShieldGuardPose(fighter) {
+  clampShieldArmPose(fighter?.shieldArm);
+  clampShieldElbowPose(fighter?.shieldElbow);
+}
+
 function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }) {
   const shieldRound = namedNode(root, "shieldRound");
   const shieldRect = namedNode(root, "shieldRect");
@@ -5177,6 +5743,12 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       }
       material.envMapIntensity = 0.8;
       material.needsUpdate = true;
+    } else if (material.name.includes("mat_muscle_shadow")) {
+      material.color.setHex(side > 0 ? 0x704129 : 0x5f3423);
+      if ("roughness" in material) {
+        material.roughness = 0.82;
+      }
+      material.needsUpdate = true;
     } else if (material.name.includes("mat_skin")) {
       // Sun-tanned, oiled skin: mottled tone, sweat-sheen roughness breakup.
       material.color.setHex(side > 0 ? 0xcf9468 : 0xb9805a);
@@ -5202,7 +5774,8 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       material.envMapIntensity = 0.38;
       material.needsUpdate = true;
     } else if (material.name.includes("mat_cloth")) {
-      material.color.setHex(accentColor);
+      const referenceCloth = side > 0 ? 0x8d241f : 0x151411;
+      material.color.setHex(referenceCloth);
       if (sceneAssets.textures.cloth) {
         material.map = sceneAssets.textures.cloth;
         material.bumpMap = sceneAssets.textures.cloth;
@@ -5214,13 +5787,17 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
         child.name.toLowerCase().includes("helm") ||
         child.name.toLowerCase().includes("cheek") ||
         child.parent?.name?.toLowerCase().includes("helmet");
-      material.color.setHex(isHelmetMesh ? (side > 0 ? 0xbfc3c4 : 0xb7cad6) : armorColor);
+      const isArmOrShoulderArmor =
+        child.name.toLowerCase().includes("bracer") ||
+        child.name.toLowerCase().includes("pauldron") ||
+        child.name.toLowerCase().includes("manica");
+      material.color.setHex(isHelmetMesh ? 0xc4c3bd : isArmOrShoulderArmor ? 0x8d8272 : 0x9d9484);
       if (material.emissive) {
-        material.emissive.setHex(isHelmetMesh ? 0x1c2022 : 0x2c2b28);
+        material.emissive.setHex(isHelmetMesh ? 0x1c2022 : 0x26231f);
         material.emissiveIntensity = isHelmetMesh ? 0.015 : 0.025;
       }
       if ("metalness" in material) {
-        material.metalness = isHelmetMesh ? 0.76 : 0.82;
+        material.metalness = isHelmetMesh ? 0.76 : isArmOrShoulderArmor ? 0.78 : 0.72;
       }
       if ("roughness" in material) {
         material.roughness = isHelmetMesh ? 0.64 : 0.5;
@@ -5345,12 +5922,24 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   const leftFoot = namedNode(poseRoot, "leftFoot") ?? leftKnee;
   const rightFoot = namedNode(poseRoot, "rightFoot") ?? rightKnee;
   const clothPieces = [
+    ...collectNamedNodes(poseRoot, "pteruges_"),
     ...collectNamedNodes(poseRoot, "clothStrip"),
     ...collectNamedNodes(poseRoot, "backCape"),
   ];
 
   clothPieces.forEach((mesh, index) => {
-    tagAnimatedCloth(mesh, { phase: index * 0.28, amplitude: mesh.name === "backCape" ? 0.025 : 0.02 });
+    const isSkirt = mesh.name.startsWith("pteruges_");
+    const isCape = mesh.name === "backCape";
+    const stripIndex = Number.parseInt(mesh.name.split("_").at(-1), 10);
+    tagAnimatedCloth(mesh, {
+      phase: Number.isFinite(stripIndex) ? stripIndex * 0.42 : index * 0.28,
+      amplitude: isSkirt ? 0.018 : isCape ? 0.025 : 0.02,
+    });
+    if (isSkirt) {
+      mesh.userData.isSkirtCloth = true;
+      mesh.userData.skirtIndex = Number.isFinite(stripIndex) ? stripIndex : index;
+      mesh.userData.smoothedClothGust = 0.34;
+    }
   });
 
   const arenaMarker = new THREE.Mesh(
@@ -5370,18 +5959,20 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   motionRoot.add(arenaMarker);
 
   const groundShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(1.18, 28),
+    new THREE.CircleGeometry(1.38, 36),
     new THREE.MeshBasicMaterial({
-      color: 0x27170e,
+      color: 0x1f1209,
       map: softDiscTexture,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.36,
       depthWrite: false,
+      depthTest: true,
     }),
   );
   groundShadow.rotation.x = -Math.PI / 2;
   groundShadow.position.y = 0.04;
-  groundShadow.visible = false;
+  groundShadow.renderOrder = -97;
+  groundShadow.visible = true;
   motionRoot.add(groundShadow);
 
   const accentLight = new THREE.PointLight(accentColor, 0.4, 6.5, 2);
@@ -5402,9 +5993,10 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   );
   weaponTrail.position.set(0, -0.95, 0);
   weaponTrail.rotation.set(0, 0, Math.PI / 2);
+  weaponTrail.visible = ENABLE_SWORD_TRAIL;
   (gladius ?? swordArm).add(weaponTrail);
 
-  motionRoot.scale.setScalar(1.18);
+  motionRoot.scale.setScalar(FIGHTER_VISUAL_SCALE);
 
   const mixer = sceneAssets.fighterTemplate.animations?.length ? new THREE.AnimationMixer(poseRoot) : null;
   const actions = {};
@@ -5496,7 +6088,7 @@ function buildImperialBoxFromAsset() {
   }
 
   const group = template.clone(true);
-  group.position.set(0, 0.55, -19.4);
+  group.position.set(0, 2.15, -12.15);
   // dedicated fine-repeat stone for the box so large faces don't stretch
   // texture features into blob shapes
   let boxStone = null;
@@ -5983,7 +6575,7 @@ function applyHealthUI(player, barEl, textEl, ghostEl = null) {
     }
   }
   player._hudHealth = player.health;
-  textEl.textContent = `${Math.round(player.health)} / ${GAME.maxHealth}`;
+  textEl.textContent = `${Math.round(player.health)}`;
 
   if (ghostEl) {
     if (!Number.isFinite(player.ghostHealth)) {
@@ -6900,7 +7492,7 @@ function applyHit(attacker, defender, attack) {
     defender,
   );
   spawnGroundPuff(groundPuffs, attacker.x, attacker.z - 0.18, 0.56);
-  spawnBloodGroundSplatter(sandMarks, defender.x, defender.z + 0.05, attacker.facing, 1.22);
+  spawnBloodFloorSplash(effects?.bloodFloorMarks, defender.x, defender.z + 0.05, attacker.facing, 1.22);
   spawnSandMark(sandMarks, defender.x - attacker.facing * 0.18, defender.z - 0.26, defender.facing, "impact", 0.96);
   spawnSandMark(sandMarks, attacker.x + attacker.facing * 0.44, attacker.z - 0.18, attacker.facing, "scuff", 0.76);
   updateCombo(attacker.id, clock.getElapsed());
@@ -6943,20 +7535,19 @@ function buildImpactEffectsUpdater(effects) {
     updateBurstParticles(effects.blood, effects.bloodData, dt, {
       gravity: 22,
       drag: 1.55,
-      killY: 0.06,
+      killY: GAME.sandSurfaceY + 0.012,
       onGroundHit: (x, z) => {
-        if (typeof sandMarks !== "undefined") {
-          spawnSandMark(
-            sandMarks,
-            x,
-            z,
-            matchState.impact.direction || (Math.random() > 0.5 ? 1 : -1),
-            "bloodDrop",
-            0.28 + Math.random() * 0.54,
-          );
-        }
+        spawnBloodFloorMark(
+          effects.bloodFloorMarks,
+          x,
+          z,
+          matchState.impact.direction || (Math.random() > 0.5 ? 1 : -1),
+          0.22 + Math.random() * 0.54,
+          Math.random() < 0.18 ? "smear" : "drop",
+        );
       },
     });
+    updateBloodFloorMarks(effects.bloodFloorMarks, dt);
     updateBurstParticles(effects.grit, effects.gritData, dt, {
       gravity: 30,
       drag: 1.2,
@@ -7336,7 +7927,7 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
     if (fighter.shieldElbow) {
       fighter.shieldElbow.rotation.x += -guardDrive * 0.12;
     }
-    clampShieldArmPose(fighter.shieldArm);
+    clampShieldGuardPose(fighter);
 
     // Eyes stay locked on the opponent: tighten the gaze when they close in,
     // glance down when they fall, track them into the air.
@@ -7403,7 +7994,7 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
       }
       fighter.shieldArm.rotation.x += idleBreath * 0.018;
       fighter.shieldArm.rotation.z += idleShift * 0.014;
-      clampShieldArmPose(fighter.shieldArm);
+      clampShieldGuardPose(fighter);
       fighter.swordArm.rotation.x += -idleBreath * 0.012;
       if (fighter.leftKnee) {
         fighter.leftKnee.rotation.x += idleShift * 0.02;
@@ -7424,6 +8015,7 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
     clampLimbRotation(fighter.rightKnee, 0.0, 1.5, 0.06, 0.06);
     clampLimbRotation(fighter.leftFoot, -0.85, 0.65, 0.1, 0.1);
     clampLimbRotation(fighter.rightFoot, -0.85, 0.65, 0.1, 0.1);
+    clampShieldGuardPose(fighter);
   }
 
   if (fighter.accentLight) {
@@ -7453,11 +8045,23 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
 }
 
 const lighting = buildSky();
+const sunShadowDirection = new THREE.Vector3(
+  -lighting.sunLight.position.x,
+  0,
+  -lighting.sunLight.position.z,
+).normalize();
+const sunShadowAngle = Math.atan2(sunShadowDirection.z, sunShadowDirection.x);
+const sunShadowStretch = clamp(
+  Math.hypot(lighting.sunLight.position.x, lighting.sunLight.position.z) / Math.max(lighting.sunLight.position.y, 1),
+  1.7,
+  2.8,
+);
 const terrain = buildTerrain();
 const footShadows = terrain.footShadows;
 const arenaShell = buildArenaShell();
 buildArchRow({ count: 56, radiusX: 31.6, radiusZ: 23.7, y: 3.05, postHeight: 4.4, archWidth: 2.05, depth: 1.1 });
 buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
+const upperRearArcade = buildUpperRearArcade();
 let imperialBox = buildImperialBox();
 const sails = buildVelarium();
 const banners = buildBanners();
@@ -7465,7 +8069,7 @@ const pennants = buildPennants();
 const crowdPack = buildCrowd();
 buildDiscardedProps();
 const gateDepthDressings = buildGateDepthDressings();
-buildGuards();
+let guards = buildGuards();
 const dustPack = buildDust();
 const effects = buildImpactEffects();
 const sunBeams = buildSunBeams();
@@ -7480,6 +8084,7 @@ const sceneObjects = {
   arenaShell,
   imperialBox,
   crowdPack,
+  guards,
   heroGates: [],
   arenaFloor: arenaShell.arenaFloor,
   retainingWall: arenaShell.retainingWall,
@@ -7543,8 +8148,8 @@ function hudModelName(controller) {
 }
 
 function syncControllerLabels() {
-  p1AgentNameEl.textContent = brandDisplayLabel(players[0].controller);
-  p2AgentNameEl.textContent = brandDisplayLabel(players[1].controller);
+  p1AgentNameEl.textContent = compactHudModelLabel(players[0]);
+  p2AgentNameEl.textContent = compactHudModelLabel(players[1]);
 
   syncModelLine(players[0], p1ModelTextEl, p1PanelEl);
   syncModelLine(players[1], p2ModelTextEl, p2PanelEl);
@@ -7574,6 +8179,7 @@ function resetMatch({ startFight = matchState.assetsReady || matchState.assetSta
   matchState.historySaveState = HISTORY_ENABLED ? "armed" : "disabled";
   matchState.autoRestartAt = 0;
   matchState.decisionFeed = [];
+  matchState.windProfile = createMatchWindProfile();
   decisionFeedListEl?.replaceChildren();
   roundBannerEl.textContent = matchState.fightStarted ? (TEST_MODE ? "Opening Book" : "Fight") : "Loading Arena";
   roundSubtextEl.textContent = !matchState.fightStarted
@@ -7587,6 +8193,7 @@ function resetMatch({ startFight = matchState.assetsReady || matchState.assetSta
       : "No API keys detected. Local fallback is driving a full-speed recordable duel.";
   duelStateEl.textContent = matchState.fightStarted ? "Opening clash" : "Preparing arena";
   clearSandMarks(sandMarks);
+  clearBloodFloorMarks(effects?.bloodFloorMarks);
   resetPlayerState(players[0], -1.85, 1);
   resetPlayerState(players[1], 1.85, -1);
   if (!matchState.fightStarted) {
@@ -7671,19 +8278,26 @@ function updateAmbient(dt, elapsed) {
       if (person.hidden) {
         continue;
       }
-      const sectionWave = Math.sin(elapsed * 1.2 + person.section * 0.9) * 0.06;
+      const sectionPhase = person.section * 0.9 + (person.responseGroup ?? 0) * 0.73;
+      const sectionPulse = Math.max(0, Math.sin(elapsed * 0.86 + sectionPhase));
+      const sectionWave = sectionPulse * 0.052 * (person.responseChance ?? 0.45);
       const cheer =
-        Math.sin(elapsed * (1.45 + person.intensity * 0.8) + person.phase) *
-        0.11 *
-        (matchState.spectacleLevel + (matchState.crowdSurge ?? 0));
+        Math.max(0, Math.sin(elapsed * (0.72 + person.intensity * 0.34) + person.phase + (person.cheerOffset ?? 0))) *
+        0.085 *
+        (person.responseChance ?? 0.45) *
+        (0.7 + matchState.spectacleLevel * 0.3 + (matchState.crowdSurge ?? 0) * 0.5);
 
       const angleDelta = Math.abs(Math.atan2(Math.sin(person.angle - crowdReaction.angle), Math.cos(person.angle - crowdReaction.angle)));
-      const waveDelay = (person.row ?? 0) * 0.075 + angleDelta * 0.09;
+      const groupDelay = ((person.responseGroup ?? 0) % 7) * 0.045;
+      const waveDelay = (person.row ?? 0) * 0.085 + angleDelta * 0.12 + (person.responseDelay ?? 0) + groupDelay;
+      const responseGate = (person.responseChance ?? 0.45) > 0.32 ? 1 : 0;
       const reactionWave =
         crowdReaction.timeLeft > 0
           ? phasePulse(crowdReactionAge, waveDelay, waveDelay + 0.16, waveDelay + 0.72) *
             crowdReaction.strength *
-            (person.waveBias ?? 1)
+            (person.waveBias ?? 1) *
+            (person.responseChance ?? 0.45) *
+            responseGate
           : 0;
 
       const localMotion = cheer + sectionWave + reactionWave;
@@ -8213,7 +8827,7 @@ function animatePlayer(player, opponent, elapsed, dt) {
     shieldX = eased * 0.12;
     leftLegX = 0.12;
     rightLegX = -0.08;
-    trailOpacity = Math.sin(progress * Math.PI) * 0.82;
+    trailOpacity = ENABLE_SWORD_TRAIL ? Math.sin(progress * Math.PI) * 0.82 : 0;
     trailScale = 0.95 + eased * 0.6;
   }
 
@@ -8241,25 +8855,54 @@ function animatePlayer(player, opponent, elapsed, dt) {
   fighter.arenaMarker.rotation.z = -fighter.root.rotation.z;
   fighter.arenaMarker.scale.setScalar(markerScale);
   fighter.arenaMarker.material.opacity = player.invuln > 0 ? 0.5 : 0.22;
-  fighter.groundShadow.position.y = GAME.sandSurfaceY + 0.003 - fighter.root.position.y;
+  const shadowOffsetLength = 0.42 + player.y * 0.52 + contactPulse * 0.08;
+  tempShadowLocalOffset
+    .set(
+      sunShadowDirection.x * shadowOffsetLength,
+      0,
+      sunShadowDirection.z * shadowOffsetLength,
+    )
+    .applyAxisAngle(worldUpAxis, -fighter.root.rotation.y);
+  fighter.groundShadow.position.set(
+    tempShadowLocalOffset.x,
+    GAME.sandSurfaceY + 0.003 - fighter.root.position.y,
+    tempShadowLocalOffset.z,
+  );
   fighter.groundShadow.rotation.x = -Math.PI / 2 - fighter.root.rotation.x;
-  fighter.groundShadow.rotation.z = -fighter.root.rotation.z;
-  const shadowSpread = 1.02 + player.y * 0.16 - landingPulse * 0.08 + contactPulse * 0.05;
-  fighter.groundShadow.scale.set(shadowSpread, shadowSpread * 0.9, 1);
-  fighter.groundShadow.material.opacity = clamp(0.34 - player.y * 0.1 + landingPulse * 0.08 + contactPulse * 0.05, 0.08, 0.42);
-  fighter.weaponTrail.material.opacity = trailOpacity;
-  fighter.weaponTrail.scale.set(trailScale, 1, 1);
-  fighter.weaponTrail.rotation.y = 0;
+  fighter.groundShadow.rotation.z = sunShadowAngle - fighter.root.rotation.y - fighter.root.rotation.z;
+  fighter.groundShadow.visible = true;
+  const shadowSpread = 1.18 + player.y * 0.18 - landingPulse * 0.1 + contactPulse * 0.07;
+  fighter.groundShadow.scale.set(shadowSpread * sunShadowStretch, shadowSpread * 0.52, 1);
+  fighter.groundShadow.material.opacity = clamp(0.34 - player.y * 0.1 + landingPulse * 0.08 + contactPulse * 0.04, 0.1, 0.42);
+  if (fighter.weaponTrail) {
+    fighter.weaponTrail.visible = ENABLE_SWORD_TRAIL;
+    fighter.weaponTrail.material.opacity = ENABLE_SWORD_TRAIL ? trailOpacity : 0;
+    fighter.weaponTrail.scale.set(trailScale, 1, 1);
+    fighter.weaponTrail.rotation.y = 0;
+  }
 
   const motionEnergy = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1);
   const hurtEnergy = player.hurtTimer > 0 ? 0.5 : 0;
   for (const child of fighter.clothPieces ?? []) {
-    applyClothWind(child, elapsed, WIND.gust * 0.55 + motionEnergy * 0.85 + hurtEnergy, {
-      speed: 3.6 + motionEnergy * 2.2,
-      amplitude: (child.userData.amplitude ?? 0.03) * 1.7,
-      waveLength: 2.3,
-      billow: 0.08 + motionEnergy * 0.22,
-      phase: child.userData.phase ?? 0,
+    const isSkirt = Boolean(child.userData.isSkirtCloth);
+    const profile = WIND.profile ?? matchState.windProfile ?? createMatchWindProfile(0.37);
+    const windFacing = isSkirt
+      ? Math.sin((child.userData.skirtIndex ?? 0) * 0.42 + profile.direction + player.facing * 0.35)
+      : 0;
+    const targetGust = isSkirt
+      ? WIND.low * (0.34 + profile.skirtLift * 0.18) + motionEnergy * 0.28 + hurtEnergy * 0.18
+      : WIND.gust * 0.55 + motionEnergy * 0.85 + hurtEnergy;
+    const damping = isSkirt ? 1 - Math.exp(-dt * 4.2) : 1;
+    child.userData.smoothedClothGust = isSkirt
+      ? mix(child.userData.smoothedClothGust ?? targetGust, targetGust, damping)
+      : targetGust;
+    const clothGust = child.userData.smoothedClothGust;
+    applyClothWind(child, elapsed, clothGust, {
+      speed: (isSkirt ? 0.82 : 3.6) * profile.tempo + motionEnergy * (isSkirt ? 0.28 : 2.2),
+      amplitude: (child.userData.amplitude ?? 0.03) * (isSkirt ? 0.72 + profile.skirtLift * 0.12 : 1.7),
+      waveLength: isSkirt ? 4.8 : 2.3,
+      billow: (isSkirt ? 0.045 + profile.skirtLift * 0.035 + Math.abs(windFacing) * 0.02 : 0.08) + motionEnergy * (isSkirt ? 0.035 : 0.22),
+      phase: (child.userData.phase ?? 0) + profile.phase * (isSkirt ? 0.35 : 1) + windFacing * (isSkirt ? 0.18 : 0.9),
     });
   }
 }
@@ -8434,7 +9077,7 @@ function animate(timestamp) {
 
   {
     const _fsM = new THREE.Matrix4();
-    const _fsQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    const _fsQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, sunShadowAngle));
     const _fsP = new THREE.Vector3();
     const _fsS = new THREE.Vector3();
     for (let pi = 0; pi < 2; pi += 1) {
@@ -8448,8 +9091,12 @@ function animate(timestamp) {
       ];
       for (let fi = 0; fi < 2; fi += 1) {
         const fo = footOffsets[fi];
-        _fsP.set(pl.x + fo.dx, groundY, pl.z + fo.dz);
-        _fsS.set(0.42 * airScale, 0.22 * airScale, 1);
+        _fsP.set(
+          pl.x + fo.dx + sunShadowDirection.x * 0.18,
+          groundY,
+          pl.z + fo.dz + sunShadowDirection.z * 0.18,
+        );
+        _fsS.set(0.62 * airScale, 0.16 * airScale, 1);
         _fsM.compose(_fsP, _fsQ, _fsS);
         footShadows.setMatrixAt(pi * 2 + fi, _fsM);
       }
@@ -8505,12 +9152,18 @@ if (document.fonts?.load) {
   document.fonts.load("900 60px Cinzel");
 }
 
+function hideLoadingOverlay() {
+  loadingOverlayEl?.classList.add("is-hidden");
+  loadingOverlayEl?.setAttribute("aria-hidden", "true");
+}
+
 async function prepareVisualsAndStartFight() {
   resetMatch({ startFight: false });
   const upgraded = await enhanceVisualsWithAssets(players, sceneObjects);
   matchState.assetsReady = upgraded;
   matchState.assetStatus = upgraded ? "ready" : "fallback";
   resetMatch({ startFight: true });
+  hideLoadingOverlay();
 }
 
 void prepareVisualsAndStartFight();

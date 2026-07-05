@@ -32,10 +32,10 @@
     }
   },
   "fighters": {
-    "base": "/static/assets/fighters/gladiator_base.gltf?v=20260703-whitefloor01"
+    "base": "/static/assets/fighters/gladiator_base.gltf?v=20260704-knees01"
   },
   "heroProps": {
-    "imperialBox": "/static/assets/props/imperial_box.gltf",
+    "imperialBox": "/static/assets/props/imperial_box.gltf?v=20260703-royalbox01",
     "arenaGate": "/static/assets/props/arena_gate.gltf"
   },
   "textures": {

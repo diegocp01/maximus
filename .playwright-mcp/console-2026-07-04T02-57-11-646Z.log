@@ -1,0 +1,1 @@
+[    5256ms] [WARNING] THREE.WebGLShadowMap: PCFSoftShadowMap has been deprecated. Using PCFShadowMap instead. @ http://127.0.0.1:5050/vendor/three/build/three.core.js:2000
