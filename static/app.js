@@ -2953,7 +2953,7 @@ function buildArenaShell() {
   // instead of the old per-segment seat blocks, so the bowl reads as real
   // coliseum stairs. Row heights match the old seat-block tops exactly, so
   // the crowd keeps sitting on the treads. Same front clear lane as before.
-  const stairRows = 14;
+  const stairRows = 16;
   const stairSegments = 192;
   const stairArcStart = CLEAN_REAR_WALL_START;
   const stairArcLength = CLEAN_REAR_WALL_SPAN;
@@ -3614,6 +3614,33 @@ function buildImperialBox() {
     group.add(spectator);
   }
 
+  const emblemMount = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.14, 32), stoneMaterial);
+  emblemMount.name = "imperialEmblemMount";
+  emblemMount.rotation.x = Math.PI / 2;
+  emblemMount.position.set(0, 3.9, 2.65);
+  emblemMount.castShadow = true;
+  emblemMount.receiveShadow = true;
+  group.add(emblemMount);
+
+  const emblemMountRim = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.035, 8, 28), goldMaterial);
+  emblemMountRim.name = "imperialEmblemMountRim";
+  emblemMountRim.position.set(0, 3.9, 2.74);
+  emblemMountRim.castShadow = true;
+  group.add(emblemMountRim);
+
+  const emblemBracket = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.68, 0.14), goldMaterial);
+  emblemBracket.name = "imperialEmblemBracket";
+  emblemBracket.position.set(0, 4.44, 2.7);
+  emblemBracket.castShadow = true;
+  emblemBracket.receiveShadow = true;
+  group.add(emblemBracket);
+
+  const emblemBracketCap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.22), goldMaterial);
+  emblemBracketCap.name = "imperialEmblemBracketCap";
+  emblemBracketCap.position.set(0, 4.76, 2.72);
+  emblemBracketCap.castShadow = true;
+  group.add(emblemBracketCap);
+
   const emblemRing = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.045, 10, 24), goldMaterial);
   emblemRing.position.set(0, 3.9, 2.76);
   group.add(emblemRing);
@@ -3899,7 +3926,9 @@ function setCrowdDetailInstance(mesh, index, person, position, yaw, lift, side =
 }
 
 function buildCrowd() {
-  const nearRows = Math.max(sceneQuality.crowdNearRows, 8);
+  // Two additional occupied courses keep the upper gradas visually full. The
+  // arena shell builds matching tread geometry through row 15.
+  const nearRows = Math.max(sceneQuality.crowdNearRows, 10);
   const farRows = Math.max(sceneQuality.crowdFarRows, 8);
   const nearPerRow = Math.max(sceneQuality.crowdPerRowNear, 168);
   const farPerRow = Math.max(sceneQuality.crowdPerRowFar, 176);
@@ -4846,8 +4875,14 @@ function createArenaAudio() {
       ensure();
     },
     clash(strength = 1) {
-      burst({ type: "noise", dur: 0.16, gain: 0.2 * strength, filter: { type: "bandpass", freq: 3200, q: 4 } });
-      burst({ type: "square", freq: 1750, dur: 0.09, gain: 0.05 * strength, sweep: 0.7, filter: { type: "highpass", freq: 900 } });
+      const pitch = 0.96 + Math.random() * 0.08;
+      // Dry sword-on-shield contact: a short broadband strike followed by
+      // several quiet, inharmonic metal resonances. Avoid square waves here;
+      // their strong odd harmonics made a successful block sound like a beep.
+      burst({ type: "noise", dur: 0.07, gain: 0.15 * strength, filter: { type: "bandpass", freq: 2850 * pitch, q: 1.15 } });
+      burst({ type: "triangle", freq: 1080 * pitch, dur: 0.14, gain: 0.05 * strength, sweep: 0.62, filter: { type: "highpass", freq: 620 } });
+      burst({ type: "sine", freq: 1730 * pitch, dur: 0.095, gain: 0.028 * strength, sweep: 0.74, filter: { type: "highpass", freq: 920 } });
+      burst({ type: "sine", freq: 310 * pitch, dur: 0.065, gain: 0.035 * strength, sweep: 0.55, filter: { type: "lowpass", freq: 520 } });
     },
     thud(strength = 1) {
       burst({ type: "sine", freq: 150, dur: 0.22, gain: 0.5 * strength, sweep: 0.35 });
@@ -6233,10 +6268,84 @@ function createHorsehairTexture(accentColor, variant = 0, mode = "arc") {
   return texture;
 }
 
+function createHorsehairRibbonTexture(accentColor, variant = 0) {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 1024;
+  canvasEl.height = 512;
+  const context = canvasEl.getContext("2d");
+  const color = new THREE.Color(accentColor);
+  const red = Math.round(color.r * 255);
+  const green = Math.round(color.g * 255);
+  const blue = Math.round(color.b * 255);
+  const rand = (index, salt = 0) => {
+    const value = Math.sin((index + 1) * 73.19 + (variant + 5) * 41.73 + salt * 23.11) * 43758.5453;
+    return value - Math.floor(value);
+  };
+  const strandPath = (index, width, alpha, lengthScale = 1) => {
+    const rootX = ((index + rand(index, 1) * 0.9) / 1750) * canvasEl.width;
+    const t = rootX / canvasEl.width;
+    const crown = Math.sin(t * Math.PI);
+    const rootY = rand(index, 2) * 15;
+    const length = (300 + crown * 58 + rand(index, 3) * 146) * lengthScale;
+    const direction = t < 0.5 ? -1 : 1;
+    const edgeSplay = Math.pow(Math.abs(t - 0.5) * 2, 1.45);
+    const sweep = direction * (4 + edgeSplay * 23 + rand(index, 4) * 12);
+    const disorder = (rand(index, 5) - 0.5) * 22;
+    const tipX = rootX + sweep + disorder;
+    const tipY = Math.min(canvasEl.height - 5, rootY + length);
+    const midX = rootX + sweep * 0.24 + disorder * 0.18;
+    const midY = rootY + length * (0.58 + rand(index, 6) * 0.12);
+    const shade = 0.64 + rand(index, 7) * 0.72;
+    const gradient = context.createLinearGradient(rootX, rootY, tipX, tipY);
+    gradient.addColorStop(0, `rgba(${Math.round(red * shade * 0.65)}, ${Math.round(green * shade * 0.65)}, ${Math.round(blue * shade * 0.65)}, ${alpha})`);
+    gradient.addColorStop(0.55, `rgba(${Math.round(red * shade)}, ${Math.round(green * shade)}, ${Math.round(blue * shade)}, ${alpha * 0.9})`);
+    gradient.addColorStop(1, `rgba(${Math.round(red * shade * 1.08)}, ${Math.round(green * shade * 1.08)}, ${Math.round(blue * shade * 1.08)}, 0)`);
+    context.strokeStyle = gradient;
+    context.lineWidth = width;
+    context.beginPath();
+    context.moveTo(rootX, rootY);
+    context.quadraticCurveTo(midX, midY, tipX, tipY);
+    context.stroke();
+  };
+
+  context.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  context.lineCap = "round";
+  context.lineJoin = "round";
+
+  // A translucent undercoat closes pinholes without turning the crest into a
+  // solid slab. The sharper passes below preserve hundreds of visible hairs.
+  context.filter = "blur(7px)";
+  const undercoatCount = 96;
+  for (let index = 0; index < undercoatCount; index += 1) {
+    const distributedIndex = index * (1749 / (undercoatCount - 1));
+    strandPath(distributedIndex, 18 + rand(index, 8) * 12, 0.055 + rand(index, 9) * 0.035, 0.8 + rand(index, 10) * 0.18);
+  }
+  context.filter = "none";
+  for (let index = 0; index < 1750; index += 1) {
+    strandPath(index, 0.55 + rand(index, 11) * 1.45, 0.2 + rand(index, 12) * 0.44, 0.86 + rand(index, 13) * 0.19);
+  }
+
+  // Long, low-opacity flyaways give the outline the fuzzy, imperfect edge of
+  // horsehair rather than the evenly clipped edge of a brush or plastic comb.
+  for (let index = 0; index < 95; index += 1) {
+    strandPath(index * 17 + 3, 0.4 + rand(index, 14) * 0.55, 0.12 + rand(index, 15) * 0.18, 1.02 + rand(index, 16) * 0.17);
+  }
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.flipY = false;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function attachSoftHorsehairPlume(root, accentColor) {
   const crest = namedNode(root, "crest");
   if (!crest || crest.userData.softHorsehairAttached) {
-    return;
+    return namedNode(root, "softHorsehairPlume");
   }
   crest.userData.softHorsehairAttached = true;
 
@@ -6261,135 +6370,229 @@ function attachSoftHorsehairPlume(root, accentColor) {
   }
   const holderBase = namedNode(root, "crestHolderBase");
   if (holderBase) {
-    holderBase.scale.z = 0.68;
+    holderBase.scale.z = 0.9;
     holderBase.position.y -= 0.03;
+  }
+
+  const holderMaterial = holderBase?.material?.clone?.() ?? new THREE.MeshPhysicalMaterial({
+    color: 0xaeb2b7,
+    roughness: 0.38,
+    metalness: 0.88,
+    clearcoat: 0.12,
+  });
+
+  // A true front-to-back semicircular crest frame. The old soft plume sat on
+  // a straight box, so from gameplay angles it inevitably read as one flat
+  // horizontal line.
+  const holderArch = new THREE.Group();
+  holderArch.name = "softHorsehairCrestArch";
+  crest.add(holderArch);
+  const outerCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.035, -0.46),
+    new THREE.Vector3(0, 0.2, -0.34),
+    new THREE.Vector3(0, 0.36, 0),
+    new THREE.Vector3(0, 0.2, 0.34),
+    new THREE.Vector3(0, -0.035, 0.46),
+  ], false, "catmullrom", 0.45);
+  const innerCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.055, -0.39),
+    new THREE.Vector3(0, 0.125, -0.28),
+    new THREE.Vector3(0, 0.255, 0),
+    new THREE.Vector3(0, 0.125, 0.28),
+    new THREE.Vector3(0, -0.055, 0.39),
+  ], false, "catmullrom", 0.45);
+  for (const [name, curve, radius] of [
+    ["outer", outerCurve, 0.019],
+    ["inner", innerCurve, 0.012],
+  ]) {
+    const rail = new THREE.Mesh(new THREE.TubeGeometry(curve, 36, radius, 8, false), holderMaterial);
+    rail.name = `softHorsehairCrestRail_${name}`;
+    rail.castShadow = true;
+    rail.receiveShadow = true;
+    holderArch.add(rail);
+  }
+  const upAxis = new THREE.Vector3(0, 1, 0);
+  for (let index = 1; index < 8; index += 1) {
+    const t = index / 8;
+    const outerPoint = outerCurve.getPoint(t);
+    const innerPoint = innerCurve.getPoint(t);
+    const direction = outerPoint.clone().sub(innerPoint);
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, direction.length(), 7), holderMaterial);
+    strut.name = `softHorsehairCrestStrut_${index}`;
+    strut.position.copy(outerPoint).add(innerPoint).multiplyScalar(0.5);
+    strut.quaternion.setFromUnitVectors(upAxis, direction.normalize());
+    strut.castShadow = true;
+    holderArch.add(strut);
   }
 
   const group = new THREE.Group();
   group.name = "softHorsehairPlume";
-  group.position.set(0, 0.05, -0.02);
+  group.position.set(0, 0.01, 0);
   crest.add(group);
 
-  const makeMaterial = (variant, opacity = 0.96, mode = "arc") =>
-    new THREE.MeshBasicMaterial({
+  // Five translucent ribbon layers share the curved holder's topology. This
+  // keeps the hair continuous around the helmet while preserving soft volume
+  // from oblique camera angles.
+  const dynamicRibbons = [];
+  const ribbonTextures = [
+    createHorsehairRibbonTexture(accentColor, 210),
+    createHorsehairRibbonTexture(accentColor, 211),
+  ];
+  const ribbonSegments = 52;
+  for (let layer = 0; layer < 5; layer += 1) {
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+    const xOffset = (layer - 2) * 0.023;
+    const layerScale = 0.94 + ((layer * 7) % 5) * 0.018;
+    for (let index = 0; index <= ribbonSegments; index += 1) {
+      const t = index / ribbonSegments;
+      const crown = Math.sin(t * Math.PI);
+      const rootPoint = outerCurve.getPoint(t);
+      const tangent = outerCurve.getTangent(t).normalize();
+      const outward = new THREE.Vector3(0, tangent.z, -tangent.y).normalize();
+      const irregularity = Math.sin(index * 12.9898 + layer * 4.13) * 0.017
+        + Math.sin(index * 5.31 + layer * 9.7) * 0.009;
+      const height = (0.32 + crown * 0.12 + irregularity) * layerScale;
+      const gravitySag = 0.035 + Math.pow(1 - crown, 1.35) * 0.095 + ((index * 11 + layer * 7) % 5) * 0.004;
+      rootPoint.x = xOffset;
+      rootPoint.addScaledVector(outward, -0.006 + layer * 0.0015);
+      const tipPoint = rootPoint.clone().addScaledVector(outward, height);
+      tipPoint.y -= gravitySag;
+      tipPoint.x += Math.sin(t * 17.3 + layer * 1.9) * 0.012;
+      positions.push(rootPoint.x, rootPoint.y, rootPoint.z, tipPoint.x, tipPoint.y, tipPoint.z);
+      uvs.push(t, 0, t, 1);
+      if (index < ribbonSegments) {
+        const rootIndex = index * 2;
+        const tipIndex = rootIndex + 1;
+        const nextRootIndex = rootIndex + 2;
+        const nextTipIndex = rootIndex + 3;
+        indices.push(rootIndex, nextRootIndex, tipIndex, tipIndex, nextRootIndex, nextTipIndex);
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    const material = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      map: createHorsehairTexture(accentColor, variant, mode),
+      map: ribbonTextures[layer % ribbonTextures.length],
       transparent: true,
-      opacity,
-      alphaTest: 0.025,
+      opacity: layer === 2 ? 0.94 : 0.62,
+      alphaTest: 0.018,
       depthWrite: false,
       depthTest: true,
       side: THREE.DoubleSide,
       fog: true,
       toneMapped: false,
     });
-
-  for (let index = 0; index < 7; index += 1) {
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.42, 1, 1), makeMaterial(index, 0.6));
-    const sideOffset = (index - 3) * 0.016;
-    panel.name = `softHorsehairPanel_${index}`;
-    panel.position.set(sideOffset, 0.07 + (index % 2) * 0.01, 0.004 * (index - 3));
-    panel.rotation.set(0.3 + (index % 3) * 0.05, Math.PI / 2 + (index - 3) * 0.08, (index - 3) * 0.05);
-    panel.scale.set(1 + (index % 2) * 0.05, 0.94 + (index % 3) * 0.04, 1);
-    panel.renderOrder = 38;
-    group.add(panel);
+    const ribbon = new THREE.Mesh(geometry, material);
+    ribbon.name = `softHorsehairRibbon_${layer}`;
+    ribbon.rotation.y = (layer - 2) * 0.035;
+    ribbon.renderOrder = 36 + layer;
+    group.add(ribbon);
+    dynamicRibbons.push({
+      geometry,
+      basePositions: Float32Array.from(positions),
+      layer,
+    });
   }
 
-  for (let index = 0; index < 18; index += 1) {
-    const t = index / 17;
-    const arc = Math.sin(t * Math.PI);
-    const sideSign = index % 2 === 0 ? -1 : 1;
-    const puff = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        color: 0xffffff,
-        map: createHorsehairTexture(accentColor, 60 + index),
-        transparent: true,
-        opacity: 0.26 + arc * 0.16,
-        alphaTest: 0.02,
-        depthWrite: false,
-        depthTest: true,
-        fog: true,
-        toneMapped: false,
-      }),
-    );
-    puff.name = `softHorsehairPuff_${index}`;
-    puff.position.set(
-      sideSign * (0.03 + arc * 0.09 + ((index * 13) % 7) * 0.007),
-      0.04 + arc * 0.04 + ((index * 17) % 9) * 0.004,
-      -0.42 + t * 0.84 + (((index * 19) % 11) - 5) * 0.01,
-    );
-    puff.scale.set(0.18 + arc * 0.1, 0.2 + arc * 0.1, 1);
-    puff.renderOrder = 41;
-    group.add(puff);
+  // Fine three-dimensional strands break up the edge and encode the same
+  // gravity curve in geometry, keeping the plume hairy from oblique angles.
+  const strandPositions = [];
+  for (let index = 0; index < 88; index += 1) {
+    const t = (index + 0.35 + ((index * 17) % 9) * 0.035) / 88;
+    const rootPoint = outerCurve.getPoint(clamp(t, 0, 1));
+    const tangent = outerCurve.getTangent(clamp(t, 0, 1)).normalize();
+    const outward = new THREE.Vector3(0, tangent.z, -tangent.y).normalize();
+    rootPoint.x = (((index * 29) % 17) - 8) * 0.007;
+    const length = 0.25 + ((index * 13) % 11) * 0.012 + Math.sin(t * Math.PI) * 0.07;
+    const lateral = (((index * 31) % 15) - 7) * 0.006;
+    const control = rootPoint.clone().addScaledVector(outward, length * 0.72);
+    control.x += lateral * 0.5;
+    const tip = rootPoint.clone().addScaledVector(outward, length).addScaledVector(tangent, lateral);
+    tip.x += lateral;
+    tip.y -= 0.045 + (1 - Math.max(0, outward.y)) * 0.13 + ((index * 19) % 9) * 0.006;
+    let previous = rootPoint;
+    for (let segment = 1; segment <= 5; segment += 1) {
+      const u = segment / 5;
+      const inverse = 1 - u;
+      const point = rootPoint.clone().multiplyScalar(inverse * inverse)
+        .addScaledVector(control, 2 * inverse * u)
+        .addScaledVector(tip, u * u);
+      strandPositions.push(previous.x, previous.y, previous.z, point.x, point.y, point.z);
+      previous = point;
+    }
+  }
+  const strandGeometry = new THREE.BufferGeometry();
+  strandGeometry.setAttribute("position", new THREE.Float32BufferAttribute(strandPositions, 3));
+  const strands = new THREE.LineSegments(
+    strandGeometry,
+    new THREE.LineBasicMaterial({
+      color: accentColor,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      depthTest: true,
+      toneMapped: false,
+    }),
+  );
+  strands.name = "softHorsehairFineStrands";
+  strands.renderOrder = 45;
+  group.add(strands);
+
+  group.userData.hairRibbons = dynamicRibbons;
+  group.userData.hairPhysics = {
+    angle: 0,
+    angularVelocity: 0,
+    lastVelocityX: 0,
+    phase: (accentColor & 0xff) * 0.017,
+  };
+  return group;
+}
+
+function updateSoftHorsehairPhysics(fighter, player, elapsed, dt) {
+  const hair = fighter.softHorsehair;
+  const physics = hair?.userData?.hairPhysics;
+  if (!hair || !physics || dt <= 0) {
+    return;
   }
 
-  for (let index = 0; index < 24; index += 1) {
-    const t = index / 23;
-    const sideSign = index % 2 === 0 ? -1 : 1;
-    const lock = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        color: 0xffffff,
-        map: createHorsehairTexture(accentColor, 110 + index, "drape"),
-        transparent: true,
-        opacity: 0.86,
-        alphaTest: 0.02,
-        depthWrite: false,
-        depthTest: true,
-        fog: true,
-        toneMapped: false,
-      }),
-    );
-    lock.name = `softHorsehairGravityLock_${index}`;
-    // Drape sprites hang off the sides: center them low so their tops meet the
-    // arc mass and the strands fall along the helmet dome.
-    lock.position.set(
-      sideSign * (0.09 + Math.sin(t * Math.PI) * 0.05),
-      -0.02 + Math.sin(t * Math.PI) * 0.05,
-      -0.38 + t * 0.76 + (((index * 23) % 9) - 4) * 0.012,
-    );
-    lock.scale.set(0.2 + Math.sin(t * Math.PI) * 0.08, 0.36 + Math.sin(t * Math.PI) * 0.1, 1);
-    lock.renderOrder = 43;
-    group.add(lock);
-  }
+  const step = Math.min(dt, 0.033);
+  const acceleration = clamp((player.velocityX - physics.lastVelocityX) / Math.max(step, 0.008), -18, 18);
+  physics.lastVelocityX = player.velocityX;
+  const impactKick = player.hurtTimer > 0.01 ? -player.facing * 0.1 : 0;
+  const target = clamp(
+    -acceleration * 0.0065 - player.velocityX * 0.012 + impactKick + Math.sin(elapsed * 1.55 + physics.phase) * 0.014,
+    -0.16,
+    0.16,
+  );
+  physics.angularVelocity += (target - physics.angle) * 24 * step;
+  physics.angularVelocity *= Math.exp(-8.2 * step);
+  physics.angle += physics.angularVelocity * step;
 
-  for (let index = 0; index < 14; index += 1) {
-    const t = index / 13;
-    const arc = Math.sin(t * Math.PI);
-    const curtain = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        color: 0xffffff,
-        map: createHorsehairTexture(accentColor, 150 + index, "drape"),
-        transparent: true,
-        opacity: 0.64,
-        alphaTest: 0.02,
-        depthWrite: false,
-        depthTest: true,
-        fog: true,
-        toneMapped: false,
-      }),
-    );
-    curtain.name = `softHorsehairGravityCurtain_${index}`;
-    curtain.position.set(
-      (((index * 17) % 9) - 4) * 0.01,
-      -0.05 + arc * 0.05,
-      -0.44 + t * 0.88,
-    );
-    curtain.scale.set(0.16 + arc * 0.07, 0.34 + arc * 0.08, 1);
-    curtain.renderOrder = 44;
-    group.add(curtain);
-  }
-
-  for (let index = 0; index < 18; index += 1) {
-    const t = index / 17;
-    const arc = Math.sin(t * Math.PI);
-    const offset = ((index * 11) % 9 - 4) * 0.012;
-    const tuft = new THREE.Mesh(new THREE.PlaneGeometry(0.3 + arc * 0.08, 0.34 + arc * 0.1, 1, 1), makeMaterial(20 + index, 0.58));
-    tuft.name = `softHorsehairTuft_${index}`;
-    tuft.position.set(offset, 0.04 + arc * 0.04 + ((index * 7) % 5) * 0.004, -0.4 + t * 0.8);
-    tuft.rotation.set(0.34 + (t - 0.5) * 0.28, (index % 2 === 0 ? -1 : 1) * (0.24 + arc * 0.18), ((index * 5) % 7 - 3) * 0.07);
-    tuft.scale.set(0.9 + arc * 0.2, 1 + arc * 0.12, 1);
-    tuft.renderOrder = 39;
-    group.add(tuft);
+  hair.position.x = physics.angle * 0.035;
+  hair.rotation.z = physics.angle * 0.1;
+  for (const ribbon of hair.userData.hairRibbons ?? []) {
+    const position = ribbon.geometry.attributes.position;
+    const points = position.count / 2;
+    position.array.set(ribbon.basePositions);
+    for (let index = 0; index < points; index += 1) {
+      const t = index / (points - 1);
+      const crown = Math.sin(t * Math.PI);
+      const phase = elapsed * (1.7 + ribbon.layer * 0.035) + t * 10.4 + physics.phase;
+      const flutter = Math.sin(phase) * 0.006 + Math.sin(phase * 1.83) * 0.003;
+      const sway = physics.angle * (0.68 + crown * 0.48 + ribbon.layer * 0.025) + flutter;
+      const rootOffset = index * 6;
+      const tipOffset = rootOffset + 3;
+      position.array[rootOffset] += sway * 0.012;
+      position.array[tipOffset] += sway * 0.13;
+      position.array[tipOffset + 1] -= Math.abs(sway) * 0.045;
+      position.array[tipOffset + 2] += sway * (t < 0.5 ? -0.028 : 0.028);
+    }
+    position.needsUpdate = true;
   }
 }
 
@@ -6842,7 +7045,7 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
 
   const poseRoot = template.clone(true);
   applyFighterVariant(poseRoot, { accentColor, armorColor, shieldType, side });
-  attachSoftHorsehairPlume(poseRoot, accentColor);
+  const softHorsehair = attachSoftHorsehairPlume(poseRoot, accentColor);
   const poseBounds = new THREE.Box3().setFromObject(poseRoot);
   if (Number.isFinite(poseBounds.min.y)) {
     poseRoot.position.y -= poseBounds.min.y;
@@ -6982,6 +7185,7 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
     weaponTrail,
     accentLight,
     clothPieces,
+    softHorsehair,
     mixer,
     actions,
     activeAction: null,
@@ -7144,6 +7348,39 @@ function buildImperialBoxFromAsset() {
   const imperialStoneMat = namedNode(group, "loggiaPierLeft")?.material ??
     new THREE.MeshStandardMaterial({ color: 0xc4b79f, roughness: 0.9, metalness: 0.02 });
 
+  // Seat the gold emblem on a shallow masonry boss and connect it to the
+  // underside of the loggia. Without this backing, the torus reads like a
+  // floating gameplay marker instead of part of the imperial architecture.
+  const medallionStoneMat = imperialStoneMat.clone();
+  medallionStoneMat.color?.multiplyScalar(0.88);
+  medallionStoneMat.roughness = 0.94;
+  const emblemMount = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.14, 32), medallionStoneMat);
+  emblemMount.name = "imperialEmblemMount";
+  emblemMount.rotation.x = Math.PI / 2;
+  emblemMount.position.set(0, 3.9, 2.62);
+  emblemMount.castShadow = true;
+  emblemMount.receiveShadow = true;
+  group.add(emblemMount);
+
+  const emblemMountRim = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.035, 8, 28), goldAccentMat);
+  emblemMountRim.name = "imperialEmblemMountRim";
+  emblemMountRim.position.set(0, 3.9, 2.7);
+  emblemMountRim.castShadow = true;
+  group.add(emblemMountRim);
+
+  const emblemBracket = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.68, 0.14), goldAccentMat);
+  emblemBracket.name = "imperialEmblemBracket";
+  emblemBracket.position.set(0, 4.44, 2.68);
+  emblemBracket.castShadow = true;
+  emblemBracket.receiveShadow = true;
+  group.add(emblemBracket);
+
+  const emblemBracketCap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.22), goldAccentMat);
+  emblemBracketCap.name = "imperialEmblemBracketCap";
+  emblemBracketCap.position.set(0, 4.76, 2.71);
+  emblemBracketCap.castShadow = true;
+  group.add(emblemBracketCap);
+
   // Pull the emperor and throne forward as a single readable focal group. The
   // source asset is intentionally detailed, but its original scale disappeared
   // at the gameplay camera distance.
@@ -7177,11 +7414,119 @@ function buildImperialBoxFromAsset() {
   }
   group.add(royalFocus);
 
+  // Keep the throne static while giving the emperor his own animation rig.
+  // All positions are already expressed in royalFocus space, so reparenting
+  // at an identity transform preserves the authored seated pose.
+  const emperorBody = new THREE.Group();
+  emperorBody.name = "emperorBodyRig";
+  const emperorBodyNames = [
+    "emperorLap",
+    "emperorTorso",
+    "emperorSash",
+    "emperorArmLeft",
+    "emperorArmRight",
+    "emperorHead",
+    "emperorLaurel",
+  ];
+  for (const nodeName of emperorBodyNames) {
+    const node = namedNode(royalFocus, nodeName);
+    if (!node) {
+      continue;
+    }
+    node.parent?.remove(node);
+    emperorBody.add(node);
+  }
+  royalFocus.add(emperorBody);
+
+  const emperorHead = namedNode(emperorBody, "emperorHead");
+  const emperorLaurel = namedNode(emperorBody, "emperorLaurel");
+  const faceDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a1710, roughness: 0.92, metalness: 0.01 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf2ead8, roughness: 0.86, metalness: 0 });
+  if (emperorHead) {
+    // The original asset used one unmarked sphere. Eyes, pupils, brows, nose,
+    // mouth and beard make the face readable even at the gameplay camera.
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), eyeWhiteMat);
+      eye.name = `emperorEye_${side < 0 ? "l" : "r"}`;
+      eye.scale.z = 0.48;
+      eye.position.set(side * 0.078, 0.035, 0.215);
+      emperorHead.add(eye);
+
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), faceDarkMat);
+      pupil.position.set(side * 0.078, 0.035, 0.237);
+      emperorHead.add(pupil);
+
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.014, 0.014), faceDarkMat);
+      brow.position.set(side * 0.078, 0.092, 0.221);
+      brow.rotation.z = side * -0.12;
+      emperorHead.add(brow);
+    }
+
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.095, 8), emperorHead.material);
+    nose.name = "emperorNose";
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, -0.006, 0.258);
+    emperorHead.add(nose);
+
+    const beard = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 10), faceDarkMat);
+    beard.name = "emperorBeard";
+    beard.scale.set(0.9, 0.48, 0.32);
+    beard.position.set(0, -0.135, 0.135);
+    emperorHead.add(beard);
+
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.014, 0.012), faceDarkMat);
+    mouth.name = "emperorMouth";
+    mouth.position.set(0, -0.078, 0.235);
+    emperorHead.add(mouth);
+
+    // A proper crown silhouette sits above the existing laurel wreath.
+    const crownBand = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.245, 0.1, 16, 1, true), goldAccentMat);
+    crownBand.name = "emperorCrownBand";
+    crownBand.position.y = 0.205;
+    crownBand.castShadow = true;
+    emperorHead.add(crownBand);
+    for (let index = 0; index < 7; index += 1) {
+      const angle = (index / 7) * Math.PI * 2;
+      const point = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.16, 5), goldAccentMat);
+      point.name = `emperorCrownPoint_${index}`;
+      point.position.set(Math.sin(angle) * 0.205, 0.33, Math.cos(angle) * 0.205);
+      point.castShadow = true;
+      emperorHead.add(point);
+    }
+    const crownJewel = new THREE.Mesh(
+      new THREE.SphereGeometry(0.038, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0x6f234b, roughness: 0.5, metalness: 0.22 }),
+    );
+    crownJewel.name = "emperorCrownJewel";
+    crownJewel.position.set(0, 0.22, 0.252);
+    emperorHead.add(crownJewel);
+
+    if (emperorLaurel) {
+      emperorLaurel.parent?.remove(emperorLaurel);
+      emperorLaurel.position.sub(emperorHead.position);
+      emperorHead.add(emperorLaurel);
+    }
+  }
+
+  const emperorLegs = [];
+  const emperorLegMat = namedNode(emperorBody, "emperorTorso")?.material ??
+    new THREE.MeshStandardMaterial({ color: 0xe9e2d2, roughness: 0.9, metalness: 0.01 });
+  for (const side of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.42, 4, 8), emperorLegMat);
+    leg.name = `emperorLeg_${side < 0 ? "l" : "r"}`;
+    leg.position.set(side * 0.16, -0.62, 0.05);
+    leg.scale.y = 0.08;
+    leg.visible = false;
+    leg.castShadow = true;
+    emperorBody.add(leg);
+    emperorLegs.push(leg);
+  }
+
   // Emperor's verdict: a purpose-built right arm that stays hidden through the
   // bout and swings out over the arena on a knockout — thumb turned up (the
   // victor is honored) or down. Built as its own limb so the gesture reads
   // cleanly regardless of the source rig's resting pose.
-  const emperorRestArm = namedNode(royalFocus, "emperorArmRight");
+  const emperorRestArm = namedNode(emperorBody, "emperorArmRight");
   const verdictSkinMat = new THREE.MeshStandardMaterial({ color: 0xcf9d6c, roughness: 0.7, metalness: 0.02 });
   const verdictSleeveMat = new THREE.MeshStandardMaterial({ color: 0xe9e2d2, roughness: 0.9, metalness: 0.01 });
   const verdictArm = new THREE.Group();
@@ -7210,14 +7555,30 @@ function buildImperialBoxFromAsset() {
   verdictThumb.position.y = 0.11;
   verdictThumbPivot.add(verdictThumb);
   verdictArm.add(verdictThumbPivot);
-  royalFocus.add(verdictArm);
+  emperorBody.add(verdictArm);
+
+  const emperorLeftArm = namedNode(emperorBody, "emperorArmLeft");
+  const emperorLap = namedNode(emperorBody, "emperorLap");
 
   const verdict = {
     arm: verdictArm,
     restArm: emperorRestArm,
     thumbPivot: verdictThumbPivot,
-    focus: royalFocus,
-    focusRestRotX: royalFocus.rotation.x,
+    focus: emperorBody,
+    body: emperorBody,
+    head: emperorHead,
+    leftArm: emperorLeftArm,
+    legs: emperorLegs,
+    lap: emperorLap,
+    bodyRestPosition: emperorBody.position.clone(),
+    bodyRestRotation: emperorBody.rotation.clone(),
+    headRestRotation: emperorHead?.rotation.clone() ?? new THREE.Euler(),
+    leftArmRestRotation: emperorLeftArm?.rotation.clone() ?? new THREE.Euler(),
+    restArmRestRotation: emperorRestArm?.rotation.clone() ?? new THREE.Euler(),
+    lapRestRotation: emperorLap?.rotation.clone() ?? new THREE.Euler(),
+    focusRestRotX: emperorBody.rotation.x,
+    standT: 0,
+    idlePhase: 2.7,
     t: 0,
   };
 
@@ -9393,12 +9754,70 @@ function resetMatch({ startFight = matchState.assetsReady || matchState.assetSta
   updateRoundNarrative();
 }
 
-function updateEmperorVerdict(dt) {
+function updateEmperorVerdict(dt, elapsed) {
   const verdict = imperialBox?.verdict;
   if (!verdict) {
     return;
   }
   const koActive = matchState.isOver && matchState.director.koTime > 0;
+  const idleActive = matchState.fightStarted && !matchState.isOver;
+
+  // A slow, deterministic performance keeps the emperor alive without making
+  // him compete with the duel: he scans the arena, shifts in the throne,
+  // gestures, and rises briefly every few cycles.
+  const standCycle = (elapsed + verdict.idlePhase) % 22;
+  const standTarget = idleActive
+    ? smoothstep(7.2, 8.8, standCycle) * (1 - smoothstep(12.1, 13.6, standCycle))
+    : 0;
+  verdict.standT = mix(verdict.standT, standTarget, 1 - Math.pow(0.045, dt));
+  const stand = verdict.standT;
+  const gestureCycle = (elapsed + verdict.idlePhase * 1.7) % 9.5;
+  const gesture = idleActive ? phasePulse(gestureCycle, 1.9, 3.05, 5.0) : 0;
+  const breath = Math.sin(elapsed * 1.35 + verdict.idlePhase);
+  const glance = Math.sin(elapsed * 0.31 + verdict.idlePhase) * 0.78
+    + Math.sin(elapsed * 0.73) * 0.22;
+
+  if (verdict.body) {
+    verdict.body.position.copy(verdict.bodyRestPosition);
+    verdict.body.position.x += Math.sin(elapsed * 0.22 + verdict.idlePhase) * 0.035;
+    verdict.body.position.y += stand * 0.48 + breath * 0.008;
+    verdict.body.rotation.set(
+      verdict.bodyRestRotation.x - stand * 0.035 + breath * 0.012,
+      verdict.bodyRestRotation.y + glance * 0.055,
+      verdict.bodyRestRotation.z + Math.sin(elapsed * 0.27) * 0.018,
+    );
+  }
+  if (verdict.head) {
+    verdict.head.rotation.set(
+      verdict.headRestRotation.x + Math.sin(elapsed * 0.47) * 0.045 - stand * 0.035,
+      verdict.headRestRotation.y + glance * 0.24,
+      verdict.headRestRotation.z + Math.sin(elapsed * 0.36 + 0.8) * 0.035,
+    );
+  }
+  if (verdict.leftArm) {
+    verdict.leftArm.rotation.set(
+      verdict.leftArmRestRotation.x - gesture * 0.52 + breath * 0.025,
+      verdict.leftArmRestRotation.y + gesture * 0.18,
+      verdict.leftArmRestRotation.z - gesture * 0.42,
+    );
+  }
+  if (verdict.restArm) {
+    verdict.restArm.rotation.set(
+      verdict.restArmRestRotation.x - gesture * 0.18 - breath * 0.02,
+      verdict.restArmRestRotation.y - gesture * 0.12,
+      verdict.restArmRestRotation.z + gesture * 0.22,
+    );
+  }
+  if (verdict.lap) {
+    verdict.lap.rotation.copy(verdict.lapRestRotation);
+    verdict.lap.rotation.x -= stand * 0.14;
+  }
+  for (const [index, leg] of (verdict.legs ?? []).entries()) {
+    leg.visible = stand > 0.015;
+    leg.scale.y = 0.08 + stand * 0.92;
+    leg.rotation.z = (index === 0 ? -1 : 1) * stand * 0.08;
+  }
+
   // Ease in over the first ~0.5s of the knockout beat, then hold the pose.
   const target = koActive ? clamp((1.9 - matchState.director.koTime) / 0.5, 0, 1) : 0;
   verdict.t = mix(verdict.t, target, 1 - Math.pow(0.0004, dt));
@@ -9414,8 +9833,9 @@ function updateEmperorVerdict(dt) {
   // Yaw the reach toward the arena's near corner so the arm is seen more in
   // profile than as a foreshortened stub pointing at the camera.
   verdict.arm.rotation.y = mix(0.0, -0.34, raise);
-  // The emperor leans forward to deliver judgment.
-  verdict.focus.rotation.x = mix(verdict.focusRestRotX, verdict.focusRestRotX - 0.1, raise);
+  // The emperor leans forward to deliver judgment from whichever subtle idle
+  // posture he occupied when the knockout happened.
+  verdict.focus.rotation.x -= raise * 0.1;
   // Turn the thumb from a sideways "deliberating" angle to the final verdict.
   const down = matchState.verdictThumb < 0;
   verdict.thumbPivot.rotation.z = mix(Math.PI / 2, down ? Math.PI : 0, raise);
@@ -9423,7 +9843,7 @@ function updateEmperorVerdict(dt) {
 
 function updateAmbient(dt, elapsed) {
   const wind = sampleWind(elapsed);
-  updateEmperorVerdict(dt);
+  updateEmperorVerdict(dt, elapsed);
 
   for (const sail of sails) {
     applyClothWind(sail, elapsed, wind.gust, {
@@ -10082,6 +10502,7 @@ function animatePlayer(player, opponent, elapsed, dt) {
   }
 
   applyFighterMotionOverlay(player, opponent, elapsed, dt);
+  updateSoftHorsehairPhysics(fighter, player, elapsed, dt);
 
   const contactPulse = clamp(player.contactTimer / GAME.contactVisualTime, 0, 1);
   const landingPulse = clamp(player.landImpact, 0, 1.25);
