@@ -347,6 +347,7 @@ const matchState = {
   impact: { strength: 0, timeLeft: 0, kind: "block", direction: 1, position: new THREE.Vector3() },
   crowdReaction: { timeLeft: 0, duration: 1, strength: 0, angle: 0, kind: "block" },
   director: { koTime: 0, hitStopTime: 0, shakeTime: 0, shakeDuration: 0.001, shakeStrength: 0, shakeDirection: 1 },
+  verdictThumb: 1,
   assetsReady: false,
   assetStatus: "loading",
   fightStarted: false,
@@ -358,6 +359,7 @@ const matchState = {
   autoRestartAt: 0,
   decisionFeed: [],
   crowdSurge: 0,
+  crowdKoSurge: 0,
   windProfile: null,
 };
 
@@ -2071,63 +2073,10 @@ function buildCanopyShadows() {
   return patches;
 }
 
-// Flickering braziers flanking the main gate.
+// Ground braziers cluttered the arena floor; the only torches now live beside
+// the emperor in the imperial box. Keep the API stable for the animation loop.
 function buildBraziers() {
-  const iron = new THREE.MeshStandardMaterial({ color: 0x2e2a26, roughness: 0.58, metalness: 0.72 });
-  const flameTexture = createRadialTexture({
-    innerColor: "rgba(255, 198, 112, 0.95)",
-    outerColor: "rgba(255, 104, 18, 0)",
-  });
-  const flames = [];
-
-  for (const side of [-1, 1]) {
-    const anchor = ellipsePoint(17.2, 11.9, -Math.PI * 0.5 + side * 0.2, 0);
-    const group = new THREE.Group();
-    group.position.copy(anchor);
-
-    const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.13, 1.5, 10), iron);
-    stand.position.y = 0.75;
-    stand.castShadow = true;
-    group.add(stand);
-
-    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.16, 0.34, 12), iron);
-    bowl.position.y = 1.62;
-    bowl.castShadow = true;
-    group.add(bowl);
-
-    const coals = new THREE.Mesh(
-      new THREE.SphereGeometry(0.3, 10, 8),
-      new THREE.MeshStandardMaterial({ color: 0x712f12, emissive: 0xff5a16, emissiveIntensity: 0.85, roughness: 1 }),
-    );
-    coals.scale.set(1, 0.4, 1);
-    coals.position.y = 1.8;
-    group.add(coals);
-
-    for (let crossIndex = 0; crossIndex < 2; crossIndex += 1) {
-      const flame = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.78, 1.25),
-        new THREE.MeshBasicMaterial({
-          color: 0xffb45a,
-          map: flameTexture,
-          transparent: true,
-          opacity: 0.78,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-          side: THREE.DoubleSide,
-          fog: false,
-        }),
-      );
-      flame.position.y = 2.32;
-      flame.rotation.y = (crossIndex * Math.PI) / 2;
-      flame.userData.phase = side * 2.3 + crossIndex;
-      group.add(flame);
-      flames.push(flame);
-    }
-
-    arenaRoot.add(group);
-  }
-
-  return { flames };
+  return { flames: [] };
 }
 
 // A handful of birds circling high over the bowl.
@@ -4791,6 +4740,157 @@ function buildDust() {
   return { dust, dustData };
 }
 
+// Procedural arena audio. Everything is synthesized through WebAudio, so there
+// are no asset files to ship and it works offline / in test mode. The context
+// is only created after a real user gesture; before that (and in headless
+// runs) every call is a silent no-op — no autoplay warnings, no errors.
+function createArenaAudio() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  let enabled = Boolean(AudioCtx);
+  let gestureSeen = false;
+  let ctx = null;
+  let master = null;
+  let crowdGain = null;
+  let noiseBuffer = null;
+
+  function makeNoiseBuffer(seconds = 2) {
+    const length = Math.floor(ctx.sampleRate * seconds);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < length; i += 1) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.02 * white) / 1.02; // brown-ish noise, warmer crowd bed
+      data[i] = last * 3.5;
+    }
+    return buffer;
+  }
+
+  function ensure() {
+    if (!enabled || !gestureSeen) {
+      return false;
+    }
+    if (!ctx) {
+      try {
+        ctx = new AudioCtx();
+      } catch (err) {
+        enabled = false;
+        return false;
+      }
+      master = ctx.createGain();
+      master.gain.value = 0.85;
+      master.connect(ctx.destination);
+      noiseBuffer = makeNoiseBuffer();
+      // Continuous crowd murmur: looping band-passed noise whose level tracks
+      // the match tension (set each frame via setCrowdLevel).
+      const bed = ctx.createBufferSource();
+      bed.buffer = noiseBuffer;
+      bed.loop = true;
+      const bedFilter = ctx.createBiquadFilter();
+      bedFilter.type = "bandpass";
+      bedFilter.frequency.value = 600;
+      bedFilter.Q.value = 0.7;
+      crowdGain = ctx.createGain();
+      crowdGain.gain.value = 0.0001;
+      bed.connect(bedFilter).connect(crowdGain).connect(master);
+      bed.start();
+    }
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    return ctx.state === "running";
+  }
+
+  function burst({ type = "noise", freq = 200, dur = 0.12, gain = 0.4, filter = null, sweep = 0 }) {
+    if (!ensure()) {
+      return;
+    }
+    const now = ctx.currentTime;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(gain, 0.0002), now);
+    g.gain.exponentialRampToValueAtTime(0.0006, now + dur);
+    let src;
+    if (type === "noise") {
+      src = ctx.createBufferSource();
+      src.buffer = noiseBuffer;
+      src.loop = true;
+    } else {
+      src = ctx.createOscillator();
+      src.type = type;
+      src.frequency.setValueAtTime(freq, now);
+      if (sweep) {
+        src.frequency.exponentialRampToValueAtTime(Math.max(20, freq * sweep), now + dur);
+      }
+    }
+    let node = src;
+    if (filter) {
+      const f = ctx.createBiquadFilter();
+      f.type = filter.type;
+      f.frequency.value = filter.freq;
+      if (filter.q != null) {
+        f.Q.value = filter.q;
+      }
+      node = src.connect(f);
+    }
+    node.connect(g).connect(master);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
+  return {
+    get enabled() {
+      return enabled;
+    },
+    resume() {
+      gestureSeen = true;
+      ensure();
+    },
+    clash(strength = 1) {
+      burst({ type: "noise", dur: 0.16, gain: 0.2 * strength, filter: { type: "bandpass", freq: 3200, q: 4 } });
+      burst({ type: "square", freq: 1750, dur: 0.09, gain: 0.05 * strength, sweep: 0.7, filter: { type: "highpass", freq: 900 } });
+    },
+    thud(strength = 1) {
+      burst({ type: "sine", freq: 150, dur: 0.22, gain: 0.5 * strength, sweep: 0.35 });
+      burst({ type: "noise", dur: 0.14, gain: 0.16 * strength, filter: { type: "lowpass", freq: 420 } });
+    },
+    hit(strength = 1) {
+      burst({ type: "sine", freq: 240, dur: 0.12, gain: 0.26 * strength, sweep: 0.45 });
+      burst({ type: "noise", dur: 0.08, gain: 0.1 * strength, filter: { type: "bandpass", freq: 800, q: 1 } });
+    },
+    swing(strength = 1) {
+      burst({ type: "noise", dur: 0.15, gain: 0.05 * strength, filter: { type: "bandpass", freq: 520, q: 0.8 } });
+    },
+    roar() {
+      if (!ensure()) {
+        return;
+      }
+      const now = ctx.currentTime;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0006, now);
+      g.gain.exponentialRampToValueAtTime(0.5, now + 0.35);
+      g.gain.exponentialRampToValueAtTime(0.02, now + 2.4);
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = "bandpass";
+      f.frequency.setValueAtTime(420, now);
+      f.frequency.exponentialRampToValueAtTime(900, now + 0.6);
+      f.Q.value = 0.6;
+      src.connect(f).connect(g).connect(master);
+      src.start(now);
+      src.stop(now + 2.6);
+    },
+    setCrowdLevel(level) {
+      if (!crowdGain || !ctx) {
+        return;
+      }
+      const target = clamp(0.012 + level * 0.045, 0, 0.11);
+      crowdGain.gain.setTargetAtTime(target, ctx.currentTime, 0.4);
+    },
+  };
+}
+
 function buildImpactEffects() {
   const sparkCount = 130;
   const sparkPositions = new Float32Array(sparkCount * 3);
@@ -5271,6 +5371,181 @@ function clearBloodFloorMarks(marks) {
     mark.mesh.visible = false;
     mark.mesh.material.opacity = 0;
   }
+}
+
+// A dark pool that spreads under a fighter once he is knocked down and stays
+// (like the floor spatter) until the next fight clears the sand.
+function buildKoBloodPool() {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({
+      map: bloodSpatterTexture,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = GAME.sandSurfaceY + 0.007;
+  mesh.renderOrder = -79;
+  mesh.visible = false;
+  arenaRoot.add(mesh);
+  return { mesh, active: false, age: 0 };
+}
+
+function spawnKoBloodPool(pool, x, z) {
+  if (!pool) {
+    return;
+  }
+  pool.active = true;
+  pool.age = 0;
+  pool.mesh.position.set(x, GAME.sandSurfaceY + 0.007, z);
+  pool.mesh.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI);
+  pool.mesh.visible = true;
+}
+
+function updateKoBloodPool(pool, dt) {
+  if (!pool?.active) {
+    return;
+  }
+  pool.age += dt;
+  // Spreads fast at first, easing to a broad pool over ~1.8s, then holds.
+  const grow = clamp(pool.age / 1.8, 0, 1);
+  const eased = 1 - Math.pow(1 - grow, 2.3);
+  const scale = 0.7 + eased * 3.0;
+  pool.mesh.scale.set(scale, scale * 0.64, 1);
+  pool.mesh.material.opacity = 0.74 * clamp(pool.age / 0.45, 0, 1);
+  pool.mesh.material.color.setRGB(0.4, 0.02, 0.014);
+}
+
+function clearKoBloodPool(pool) {
+  if (!pool) {
+    return;
+  }
+  pool.active = false;
+  pool.age = 0;
+  pool.mesh.visible = false;
+  pool.mesh.material.opacity = 0;
+}
+
+// Petals and small tokens the crowd hurls into the arena to salute a knockout.
+function buildThrownPetals() {
+  const count = 72;
+  const geometry = new THREE.CircleGeometry(0.13, 6);
+  const mesh = new THREE.InstancedMesh(
+    geometry,
+    new THREE.MeshBasicMaterial({ vertexColors: false, side: THREE.DoubleSide, transparent: true, opacity: 0.96 }),
+    count,
+  );
+  mesh.frustumCulled = false;
+  mesh.castShadow = false;
+  const palette = [0xd9436b, 0xf0f0e6, 0xf2c14e, 0xc23b52, 0xe89ab4, 0xf7e7a1];
+  const data = [];
+  for (let i = 0; i < count; i += 1) {
+    tempColor.setHex(palette[i % palette.length]);
+    mesh.setColorAt(i, tempColor);
+    data.push({ active: false, pos: new THREE.Vector3(0, -50, 0), vel: new THREE.Vector3(), spin: 0, spinRate: 0, tilt: 0, rested: false });
+  }
+  hideAllPetals(mesh, data);
+  if (mesh.instanceColor) {
+    mesh.instanceColor.needsUpdate = true;
+  }
+  arenaRoot.add(mesh);
+  return { mesh, data, count };
+}
+
+function hideAllPetals(mesh, data) {
+  for (let i = 0; i < data.length; i += 1) {
+    tempQuaternion.identity();
+    tempMatrix.compose(new THREE.Vector3(0, -50, 0), tempQuaternion, new THREE.Vector3(0.001, 0.001, 0.001));
+    mesh.setMatrixAt(i, tempMatrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+function spawnThrownPetals(petals, howMany = 48) {
+  if (!petals) {
+    return;
+  }
+  let spawned = 0;
+  for (const petal of petals.data) {
+    if (spawned >= howMany) {
+      break;
+    }
+    if (petal.active) {
+      continue;
+    }
+    // Launch from a random point along the near stands, arcing in toward the sand.
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 9 + Math.random() * 4;
+    const startX = Math.cos(angle) * radius;
+    const startZ = Math.sin(angle) * radius * 0.72;
+    const startY = 6.5 + Math.random() * 3.5;
+    petal.pos.set(startX, startY, startZ);
+    // Aim toward the arena centre so petals rain onto the fighters, with an
+    // initial upward toss and a bit of spread.
+    const invLen = 1 / Math.max(0.001, Math.hypot(startX, startZ));
+    const inSpeed = 3.6 + Math.random() * 2.6;
+    petal.vel.set(-startX * invLen * inSpeed, 1.3 + Math.random() * 1.7, -startZ * invLen * inSpeed);
+    petal.vel.x += (Math.random() - 0.5) * 1.5;
+    petal.vel.z += (Math.random() - 0.5) * 1.5;
+    petal.spin = Math.random() * Math.PI * 2;
+    petal.spinRate = (Math.random() - 0.5) * 6;
+    petal.tilt = Math.random() * Math.PI;
+    petal.rested = false;
+    petal.active = true;
+    spawned += 1;
+  }
+}
+
+function updateThrownPetals(petals, dt) {
+  if (!petals) {
+    return;
+  }
+  let anyActive = false;
+  for (let i = 0; i < petals.data.length; i += 1) {
+    const petal = petals.data[i];
+    if (!petal.active) {
+      continue;
+    }
+    anyActive = true;
+    if (!petal.rested) {
+      petal.vel.y -= 5.6 * dt; // gravity
+      // Flutter: gentle horizontal sway as they drift down.
+      petal.vel.x += Math.sin(petal.spin * 1.7) * 0.9 * dt;
+      petal.vel.z += Math.cos(petal.spin * 1.3) * 0.9 * dt;
+      petal.vel.multiplyScalar(1 - 0.32 * dt); // light air drag
+      petal.pos.addScaledVector(petal.vel, dt);
+      petal.spin += petal.spinRate * dt;
+      if (petal.pos.y <= GAME.sandSurfaceY + 0.02) {
+        petal.pos.y = GAME.sandSurfaceY + 0.02;
+        petal.rested = true; // settle flat on the sand and stay until reset
+      }
+    }
+    const flat = petal.rested;
+    tempQuaternion.setFromEuler(
+      new THREE.Euler(flat ? -Math.PI / 2 : petal.tilt + petal.spin * 0.4, petal.spin, flat ? 0 : petal.spin * 0.6),
+    );
+    tempScale.set(1, 1, 1);
+    tempMatrix.compose(petal.pos, tempQuaternion, tempScale);
+    petals.mesh.setMatrixAt(i, tempMatrix);
+  }
+  if (anyActive) {
+    petals.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+function clearThrownPetals(petals) {
+  if (!petals) {
+    return;
+  }
+  for (const petal of petals.data) {
+    petal.active = false;
+    petal.rested = false;
+    petal.pos.set(0, -50, 0);
+  }
+  hideAllPetals(petals.mesh, petals.data);
 }
 
 function markConfig(kind, strength) {
@@ -6902,6 +7177,50 @@ function buildImperialBoxFromAsset() {
   }
   group.add(royalFocus);
 
+  // Emperor's verdict: a purpose-built right arm that stays hidden through the
+  // bout and swings out over the arena on a knockout — thumb turned up (the
+  // victor is honored) or down. Built as its own limb so the gesture reads
+  // cleanly regardless of the source rig's resting pose.
+  const emperorRestArm = namedNode(royalFocus, "emperorArmRight");
+  const verdictSkinMat = new THREE.MeshStandardMaterial({ color: 0xcf9d6c, roughness: 0.7, metalness: 0.02 });
+  const verdictSleeveMat = new THREE.MeshStandardMaterial({ color: 0xe9e2d2, roughness: 0.9, metalness: 0.01 });
+  const verdictArm = new THREE.Group();
+  verdictArm.name = "emperorVerdictArm";
+  verdictArm.position.set(0.42, 0.16, 0.02);
+  verdictArm.scale.setScalar(1.28);
+  verdictArm.visible = false;
+  // Geometry is authored pointing along +z (toward the arena); the updater
+  // tilts the whole group to raise the reach.
+  const verdictSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.084, 0.42, 12), verdictSleeveMat);
+  verdictSleeve.rotation.x = Math.PI / 2;
+  verdictSleeve.position.z = 0.21;
+  verdictArm.add(verdictSleeve);
+  const verdictForearm = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.07, 0.34, 12), verdictSkinMat);
+  verdictForearm.rotation.x = Math.PI / 2;
+  verdictForearm.position.z = 0.56;
+  verdictArm.add(verdictForearm);
+  const verdictFist = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), verdictSkinMat);
+  verdictFist.scale.set(1, 0.92, 1.05);
+  verdictFist.position.z = 0.75;
+  verdictArm.add(verdictFist);
+  // Thumb on a pivot so a single rotation flips the verdict up or down.
+  const verdictThumbPivot = new THREE.Group();
+  verdictThumbPivot.position.set(0, 0, 0.75);
+  const verdictThumb = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.028, 0.17, 8), verdictSkinMat);
+  verdictThumb.position.y = 0.11;
+  verdictThumbPivot.add(verdictThumb);
+  verdictArm.add(verdictThumbPivot);
+  royalFocus.add(verdictArm);
+
+  const verdict = {
+    arm: verdictArm,
+    restArm: emperorRestArm,
+    thumbPivot: verdictThumbPivot,
+    focus: royalFocus,
+    focusRestRotX: royalFocus.rotation.x,
+    t: 0,
+  };
+
   // A shallow upper platform and balustrade make this read as an imperial
   // loggia without bringing stairs or gates back onto the arena-facing wall.
   const loggiaFloor = new THREE.Mesh(new THREE.BoxGeometry(8.65, 0.24, 2.55), imperialStoneMat);
@@ -7014,23 +7333,24 @@ function buildImperialBoxFromAsset() {
   tagAnimatedCloth(namedNode(group, "sideDrapeLeft"), { phase: 0.45, amplitude: 0.08 });
   tagAnimatedCloth(namedNode(group, "sideDrapeRight"), { phase: 0.92, amplitude: 0.08 });
 
-  // Framing braziers so the imperial box reads as the arena's focal point: two
-  // warm flames on gold stands flanking the loggia (placed in the box's own
-  // local frame, so orientation-safe). Static billboards — no per-frame cost.
+  // Throne torches: two gold stands standing on the loggia floor either side
+  // of the emperor, so the flames frame him instead of floating beside the box
+  // (placed in the box's own local frame, so orientation-safe). Static
+  // billboards — no per-frame cost.
   const boxFlameTex = createRadialTexture({
     innerColor: "rgba(255, 200, 120, 0.95)",
     outerColor: "rgba(255, 110, 24, 0)",
   });
   for (const side of [-1, 1]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 3.4, 10), goldAccentMat);
-    post.position.set(side * 5.5, 1.6, 2.1);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 1.7, 10), goldAccentMat);
+    post.position.set(side * 1.55, 5.64, 1.05);
     post.castShadow = true;
     group.add(post);
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.14, 0.3, 12), goldAccentMat);
-    cup.position.set(side * 5.5, 3.35, 2.1);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.1, 0.26, 12), goldAccentMat);
+    cup.position.set(side * 1.55, 6.58, 1.05);
     group.add(cup);
     const flame = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.0, 1.7),
+      new THREE.PlaneGeometry(0.8, 1.2),
       new THREE.MeshBasicMaterial({
         map: boxFlameTex,
         color: 0xffc074,
@@ -7041,12 +7361,12 @@ function buildImperialBoxFromAsset() {
         fog: false,
       }),
     );
-    flame.position.set(side * 5.5, 3.95, 2.1);
+    flame.position.set(side * 1.55, 7.02, 1.05);
     group.add(flame);
   }
 
   arenaRoot.add(group);
-  return { canopyFront, banner, group };
+  return { canopyFront, banner, group, verdict };
 }
 
 function clearHeroGates(gates) {
@@ -7496,6 +7816,7 @@ function startAttack(player, type, nowMs = performance.now()) {
   player.lastTacticAt = nowMs;
   matchState.lastExchangeAt = nowMs;
   player.attackCooldown = definition.duration + definition.recovery;
+  arenaAudio.swing(0.85);
 }
 
 function normalizeAiAction(action) {
@@ -8105,6 +8426,13 @@ function triggerImpact(position, strength, kind = "block", direction = 1, struck
     strength * (kind === "body" ? 0.18 : 0.055),
   );
   matchState.director.shakeDirection = direction || 1;
+  if (kind === "body") {
+    arenaAudio.thud(clamp(0.7 + strength * 0.5, 0.5, 1.3));
+  } else if (kind === "block") {
+    arenaAudio.clash(clamp(0.6 + strength * 0.5, 0.4, 1.1));
+  } else {
+    arenaAudio.hit(clamp(0.5 + strength * 0.5, 0.4, 1));
+  }
   spawnImpactParticles(position, direction || 1, kind, strength);
   if (struckPlayer) {
     spawnGroundPuff(
@@ -8336,8 +8664,17 @@ function applyHit(attacker, defender, attack) {
     matchState.isOver = true;
     matchState.winner = attacker.label;
     matchState.winnerId = attacker.id;
+    // Verdict: a dominant victor (still healthy) turns the thumb down on the
+    // outmatched loser; a hard-fought win earns the loser a thumb up.
+    matchState.verdictThumb = attacker.health >= 55 ? -1 : 1;
     matchState.director.koTime = 1.9;
+    // Whole-arena payoff: everyone rises for the knockout and the crowd hurls
+    // petals into the sand; a dominant win (thumb down) gets an extra shower.
+    matchState.crowdKoSurge = 1;
     matchState.autoRestartAt = performance.now() + 5200;
+    spawnKoBloodPool(koBloodPool, defender.x + attacker.facing * 0.3, defender.z + 0.05);
+    spawnThrownPetals(thrownPetals, matchState.verdictThumb < 0 ? 60 : 42);
+    arenaAudio.roar();
     roundBannerEl.textContent = `${attacker.label} Wins`;
     roundSubtextEl.textContent = "Match over. A new duel will begin automatically.";
     duelStateEl.textContent = "Knockout";
@@ -8910,7 +9247,14 @@ const braziers = buildBraziers();
 const birds = buildBirds();
 const groundPuffs = buildGroundPuffs();
 const sandMarks = buildSandMarks();
+const koBloodPool = buildKoBloodPool();
+const thrownPetals = buildThrownPetals();
 const damagePopups = buildDamagePopups();
+const arenaAudio = createArenaAudio();
+// WebAudio can only start after a user gesture; resume on the first interaction.
+for (const evt of ["pointerdown", "keydown", "touchstart"]) {
+  window.addEventListener(evt, () => arenaAudio.resume(), { passive: true });
+}
 const sceneObjects = {
   terrain,
   arenaShell,
@@ -9026,6 +9370,9 @@ function resetMatch({ startFight = matchState.assetsReady || matchState.assetSta
   duelStateEl.textContent = matchState.fightStarted ? "Opening clash" : "Preparing arena";
   clearSandMarks(sandMarks);
   clearBloodFloorMarks(effects?.bloodFloorMarks);
+  clearKoBloodPool(koBloodPool);
+  clearThrownPetals(thrownPetals);
+  matchState.crowdKoSurge = 0;
   resetPlayerState(players[0], -1.85, 1);
   resetPlayerState(players[1], 1.85, -1);
   if (!matchState.fightStarted) {
@@ -9046,8 +9393,37 @@ function resetMatch({ startFight = matchState.assetsReady || matchState.assetSta
   updateRoundNarrative();
 }
 
+function updateEmperorVerdict(dt) {
+  const verdict = imperialBox?.verdict;
+  if (!verdict) {
+    return;
+  }
+  const koActive = matchState.isOver && matchState.director.koTime > 0;
+  // Ease in over the first ~0.5s of the knockout beat, then hold the pose.
+  const target = koActive ? clamp((1.9 - matchState.director.koTime) / 0.5, 0, 1) : 0;
+  verdict.t = mix(verdict.t, target, 1 - Math.pow(0.0004, dt));
+  const t = verdict.t;
+  const showing = t > 0.01;
+  verdict.arm.visible = showing;
+  if (verdict.restArm) {
+    verdict.restArm.visible = !showing;
+  }
+  const raise = t * t * (3 - 2 * t);
+  // +x tilts the reach down (arm at rest on the lap); ease up to horizontal.
+  verdict.arm.rotation.x = mix(0.62, -0.05, raise);
+  // Yaw the reach toward the arena's near corner so the arm is seen more in
+  // profile than as a foreshortened stub pointing at the camera.
+  verdict.arm.rotation.y = mix(0.0, -0.34, raise);
+  // The emperor leans forward to deliver judgment.
+  verdict.focus.rotation.x = mix(verdict.focusRestRotX, verdict.focusRestRotX - 0.1, raise);
+  // Turn the thumb from a sideways "deliberating" angle to the final verdict.
+  const down = matchState.verdictThumb < 0;
+  verdict.thumbPivot.rotation.z = mix(Math.PI / 2, down ? Math.PI : 0, raise);
+}
+
 function updateAmbient(dt, elapsed) {
   const wind = sampleWind(elapsed);
+  updateEmperorVerdict(dt);
 
   for (const sail of sails) {
     applyClothWind(sail, elapsed, wind.gust, {
@@ -9100,6 +9476,10 @@ function updateAmbient(dt, elapsed) {
 
   const crowdReaction = matchState.crowdReaction;
   const crowdReactionAge = crowdReaction.duration - crowdReaction.timeLeft;
+  // Whole-arena stand-up on a knockout: a sustained rise plus a synchronized
+  // jump, on top of the existing localized reaction wave.
+  const koSurge = matchState.crowdKoSurge ?? 0;
+  const koStand = koSurge * koSurge; // ease-in so it snaps up then relaxes
   for (const layer of [
     { mesh: crowdPack.nearCrowd, data: crowdPack.nearData },
     { mesh: crowdPack.farCrowd, data: crowdPack.farData },
@@ -9132,21 +9512,37 @@ function updateAmbient(dt, elapsed) {
             responseGate
           : 0;
 
+      // Knockout jump: a bouncing rise everyone joins, phase-staggered so it
+      // reads as a roaring crowd rather than a single rigid motion.
+      const koBounce = koStand > 0
+        ? koStand * (0.62 + 0.38 * Math.max(0, Math.sin(elapsed * 6.5 + person.phase * 1.3)))
+        : 0;
+      // Seated spectators lurch to their feet — rise off the bench and stretch
+      // toward standing height for the duration of the surge.
+      const koStandUp = person.seated ? koStand : 0;
+
       const localMotion = cheer + sectionWave + reactionWave;
-      const motionLift = Math.abs(localMotion) * (person.billboard ? 0.15 : person.seated ? 0.12 : 0.3);
+      const motionLift =
+        Math.abs(localMotion) * (person.billboard ? 0.15 : person.seated ? 0.12 : 0.3) +
+        koBounce * (person.billboard ? 0.3 : 0.42) +
+        koStandUp * 0.18;
       const position = ellipsePoint(person.radiusX, person.radiusZ, person.angle, person.baseY + motionLift);
       const yaw = person.yaw + cheer * 0.14 + sectionWave * 0.1 + reactionWave * 0.08;
       tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, person.lean ?? 0));
       tempScale.copy(person.scale);
-      tempScale.y += Math.abs(localMotion) * (person.billboard ? 0.12 : person.seated ? 0.08 : 0.24);
+      tempScale.y +=
+        Math.abs(localMotion) * (person.billboard ? 0.12 : person.seated ? 0.08 : 0.24) +
+        koStandUp * 0.46 +
+        koBounce * 0.12;
       tempMatrix.compose(position, tempQuaternion, tempScale);
       layer.mesh.setMatrixAt(index, tempMatrix);
       if (hasNearDetails) {
-        const lift = localMotion;
+        const lift = localMotion + koBounce * 0.6;
         setCrowdDetailInstance(crowdPack.nearHeads, index, person, position, yaw, lift, 0);
         setCrowdDetailInstance(crowdPack.nearHair, index, person, position, yaw, lift, 2);
-        setCrowdDetailInstance(crowdPack.nearArms, index * 2, person, position, yaw, lift, -1);
-        setCrowdDetailInstance(crowdPack.nearArms, index * 2 + 1, person, position, yaw, -lift, 1);
+        // Both arms thrust up together during the knockout roar.
+        setCrowdDetailInstance(crowdPack.nearArms, index * 2, person, position, yaw, localMotion + koBounce * 0.7, -1);
+        setCrowdDetailInstance(crowdPack.nearArms, index * 2 + 1, person, position, yaw, -localMotion + koBounce * 0.7, 1);
         if (person.hasHat) {
           setCrowdDetailInstance(crowdPack.nearHats, index, person, position, yaw, lift, 4);
         }
@@ -9223,7 +9619,15 @@ function updateAmbient(dt, elapsed) {
   }
 
   matchState.crowdSurge = Math.max(0, (matchState.crowdSurge ?? 0) - dt * 0.9);
+  matchState.crowdKoSurge = Math.max(0, (matchState.crowdKoSurge ?? 0) - dt * 0.3);
   matchState.crowdReaction.timeLeft = Math.max(0, matchState.crowdReaction.timeLeft - dt);
+  // Feed the ambient crowd bed: louder with the hype level, hit spikes, and a
+  // big swell on a knockout.
+  arenaAudio.setCrowdLevel(
+    (matchState.spectacleLevel - 1) * 0.5 +
+      (matchState.crowdSurge ?? 0) * 0.4 +
+      (matchState.crowdKoSurge ?? 0) * 1.0,
+  );
 
   if (lighting.skyDome) {
     lighting.skyDome.material.uniforms.time.value = elapsed;
@@ -9938,6 +10342,8 @@ function animate(timestamp) {
 
   updateGroundPuffs(groundPuffs, fxDt);
   updateSandMarks(sandMarks, dt);
+  updateKoBloodPool(koBloodPool, fxDt);
+  updateThrownPetals(thrownPetals, dt);
   updateImpactEffects(fxDt);
   updateDamagePopups(dt);
   updateCamera(dt);
