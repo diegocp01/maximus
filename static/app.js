@@ -245,8 +245,8 @@ scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).textur
 scene.environmentIntensity = 0.34;
 pmremGenerator.dispose();
 
-const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 400);
-camera.position.set(0, 7.9, 21.2);
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 400);
+camera.position.set(0, 6.65, 19.6);
 
 const clock = new THREE.Timer();
 clock.connect(document);
@@ -289,8 +289,6 @@ const GAME = {
   airFriction: 3.2,
   impulseFriction: 8.8,
   maxFallSpeed: 18,
-  // Debug floor isolation: the floor is a visual reference only. It should not
-  // write depth or behave like sand while we diagnose fighter foot contact.
   sandSurfaceY: 0.08,
   groundY: 0.185,
   footClearanceY: 0.035,
@@ -315,6 +313,14 @@ const FRONT_GAP_ANGLE = Math.PI * 1.02;
 const FRONT_GAP_CENTER = Math.PI * 0.5;
 const FRONT_GAP_START = FRONT_GAP_CENTER + FRONT_GAP_ANGLE * 0.5;
 const FRONT_CLEAR_ANGLE = Math.PI * 1.18;
+const CLEAN_REAR_WALL_CENTER = -Math.PI * 0.5;
+const CLEAN_REAR_WALL_SPAN = Math.PI * 0.72;
+const CLEAN_REAR_WALL_START = CLEAN_REAR_WALL_CENTER - CLEAN_REAR_WALL_SPAN * 0.5;
+const CLEAN_REAR_CYLINDER_START = Math.PI * 0.5 - (CLEAN_REAR_WALL_START + CLEAN_REAR_WALL_SPAN);
+const CROWD_REAR_WALL_DEPTH = -10.5;
+const USE_CURVED_REAR_ARENA = true;
+const REGULAR_WALL_HEIGHT_SCALE = 1.18;
+const BANNER_WALL_HEIGHT_SCALE = 1.15;
 
 const ATTACKS = {
   punch: {
@@ -443,6 +449,10 @@ function isInFrontGap(angle) {
 
 function isInFrontClearLane(angle) {
   return isInAngularGap(angle, FRONT_GAP_CENTER, FRONT_CLEAR_ANGLE);
+}
+
+function isInRearCleanWall(angle) {
+  return isInAngularGap(angle, CLEAN_REAR_WALL_CENTER, CLEAN_REAR_WALL_SPAN);
 }
 
 function canAttackNow(player) {
@@ -1157,10 +1167,9 @@ function instancedCanvasTexture(canvasEl, repeatX, repeatY, { srgb = true } = {}
 function createProceduralTextureSet() {
   const size = 512;
 
-  // Arena sand (1024px): large damp/dry basins, trampled blotches, warped
-  // rake lines from the arena crew, per-grain speckle, and embedded pebbles
-  // (dark grit plus the occasional pale quartz). Roughness carries grain
-  // glints; the normal map carries rake furrows and pebble relief.
+  // Pale, compacted arena sand: long raked waves do most of the visual work,
+  // with subdued grain, footprints, and pebbles so the floor stays close to
+  // the bright ivory reference instead of reading as loose orange dirt.
   const sandSize = 1024;
   const pebbleField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 210, 1, 57));
   const pebbleAt = (u, v) =>
@@ -1187,7 +1196,9 @@ function createProceduralTextureSet() {
         const sole = 1 - smoothstep(0.82, 1.08, (localX / 0.032) ** 2 + (localY / 0.082) ** 2);
         const heel = 1 - smoothstep(0.72, 1.02, (localX / 0.028) ** 2 + ((localY + 0.045) / 0.04) ** 2);
         const ball = 1 - smoothstep(0.72, 1.02, (localX / 0.04) ** 2 + ((localY - 0.038) / 0.035) ** 2);
-        strongest = Math.max(strongest, clamp(sole * 0.45 + heel * 0.38 + ball * 0.34, 0, 1));
+        // Kept subtle: the tile repeats 10x8 across the arena, so strong
+        // prints read as an obvious polka-dot pattern at gameplay distance.
+        strongest = Math.max(strongest, clamp(sole * 0.26 + heel * 0.22 + ball * 0.19, 0, 1));
       }
     }
     return strongest;
@@ -1227,12 +1238,12 @@ function createProceduralTextureSet() {
     const footDepression = trampledFootDepression(u, v);
     const footRim = smoothstep(0.16, 0.46, footDepression) * (1 - smoothstep(0.5, 0.9, footDepression));
     let height =
-      basins * 0.26 + trample * 0.24 + rake * 0.17 + crossRake * 0.08 +
-      grain * 0.26 + microGrain * 0.1 + furrowRidge + disturbedWave * 0.29 +
-      footRim * 0.08 - footDepression * 0.12;
+      basins * 0.12 + trample * 0.08 + rake * 0.24 + crossRake * 0.04 +
+      grain * 0.12 + microGrain * 0.04 + furrowRidge * 1.8 + disturbedWave * 0.34 +
+      footRim * 0.025 - footDepression * 0.035;
     const pebble = pebbleAt(u, v);
     if (pebble > 0.84) {
-      height += (pebble - 0.84) * 3.2;
+      height += (pebble - 0.84) * 1.25;
     }
     return clamp(height, 0, 1);
   });
@@ -1244,55 +1255,122 @@ function createProceduralTextureSet() {
     const disturbedWave = rippleWave(u, v);
     const footDepression = trampledFootDepression(u, v);
     const footRim = smoothstep(0.16, 0.44, footDepression) * (1 - smoothstep(0.5, 0.88, footDepression));
-    let r = lerpChannel(148, 214, height);
-    let g = lerpChannel(138, 202, height);
-    let b = lerpChannel(120, 180, height);
+    // Ivory limestone sand with a restrained warm cast. The lighting adds the
+    // remaining warmth; baking ochre into this map made the old floor muddy.
+    let r = lerpChannel(214, 246, height);
+    let g = lerpChannel(207, 240, height);
+    let b = lerpChannel(190, 225, height);
     const ridgeSparkle = Math.pow(clamp(disturbedWave, 0, 1), 3.2);
-    const waveShadow = (disturbedWave - 0.48) * 28;
-    r = clamp(r + warmPatch * 6 - 4 + dustPatch * 2 - 2 + waveShadow, 0, 255);
-    g = clamp(g + warmPatch * 3 - 2 + dustPatch * 4 - 2 + waveShadow * 0.86, 0, 255);
-    b = clamp(b + warmPatch * 1.5 - 1 + dustPatch * 12 - 4.5 + waveShadow * 0.58, 0, 255);
+    const waveShadow = (disturbedWave - 0.48) * 10;
+    r = clamp(r + warmPatch * 3 - 1.5 + dustPatch * 1.5 - 0.75 + waveShadow, 0, 255);
+    g = clamp(g + warmPatch * 2 - 1 + dustPatch * 1.5 - 0.75 + waveShadow * 0.86, 0, 255);
+    b = clamp(b + warmPatch * 1.5 - 0.75 + dustPatch * 2 - 1 + waveShadow * 0.72, 0, 255);
     if (ridgeSparkle > 0.38) {
-      r = lerpChannel(r, 236, (ridgeSparkle - 0.38) * 0.2);
-      g = lerpChannel(g, 214, (ridgeSparkle - 0.38) * 0.16);
-      b = lerpChannel(b, 166, (ridgeSparkle - 0.38) * 0.1);
+      r = lerpChannel(r, 252, (ridgeSparkle - 0.38) * 0.18);
+      g = lerpChannel(g, 247, (ridgeSparkle - 0.38) * 0.16);
+      b = lerpChannel(b, 231, (ridgeSparkle - 0.38) * 0.14);
     }
     if (footDepression > 0) {
-      r = lerpChannel(r, Math.round(r * 0.68), footDepression * 0.52);
-      g = lerpChannel(g, Math.round(g * 0.7), footDepression * 0.52);
-      b = lerpChannel(b, Math.round(b * 0.72), footDepression * 0.52);
+      r = lerpChannel(r, Math.round(r * 0.92), footDepression * 0.16);
+      g = lerpChannel(g, Math.round(g * 0.92), footDepression * 0.16);
+      b = lerpChannel(b, Math.round(b * 0.93), footDepression * 0.16);
     }
     if (footRim > 0) {
-      r = lerpChannel(r, 222, footRim * 0.18);
-      g = lerpChannel(g, 205, footRim * 0.14);
-      b = lerpChannel(b, 176, footRim * 0.1);
+      r = lerpChannel(r, 250, footRim * 0.05);
+      g = lerpChannel(g, 243, footRim * 0.045);
+      b = lerpChannel(b, 224, footRim * 0.04);
     }
     if (damp > 0) {
-      r = lerpChannel(r, Math.round(r * 0.78), damp);
-      g = lerpChannel(g, Math.round(g * 0.8), damp);
-      b = lerpChannel(b, Math.round(b * 0.82), damp);
+      r = lerpChannel(r, Math.round(r * 0.97), damp * 0.24);
+      g = lerpChannel(g, Math.round(g * 0.97), damp * 0.24);
+      b = lerpChannel(b, Math.round(b * 0.975), damp * 0.24);
     }
     if (trampleDark > 0) {
-      r = lerpChannel(r, Math.round(r * 0.72), trampleDark * 0.55);
-      g = lerpChannel(g, Math.round(g * 0.74), trampleDark * 0.55);
-      b = lerpChannel(b, Math.round(b * 0.76), trampleDark * 0.55);
+      r = lerpChannel(r, Math.round(r * 0.95), trampleDark * 0.16);
+      g = lerpChannel(g, Math.round(g * 0.95), trampleDark * 0.16);
+      b = lerpChannel(b, Math.round(b * 0.955), trampleDark * 0.16);
     }
     const pebble = pebbleAt(u, v);
     if (pebble > 0.84) {
       const t = clamp((pebble - 0.84) * 7, 0, 1);
       if (noiseHash2(Math.floor(u * 210), Math.floor(v * 210), 77) > 0.75) {
-        r = lerpChannel(r, 214, t * 0.8);
-        g = lerpChannel(g, 206, t * 0.8);
-        b = lerpChannel(b, 192, t * 0.8);
+        r = lerpChannel(r, 238, t * 0.42);
+        g = lerpChannel(g, 232, t * 0.42);
+        b = lerpChannel(b, 215, t * 0.42);
       } else {
-        r = lerpChannel(r, 96, t * 0.75);
-        g = lerpChannel(g, 82, t * 0.75);
-        b = lerpChannel(b, 66, t * 0.75);
+        r = lerpChannel(r, 164, t * 0.38);
+        g = lerpChannel(g, 153, t * 0.38);
+        b = lerpChannel(b, 133, t * 0.38);
       }
     }
     return [r, g, b];
   });
-  const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 12);
+  // Reference-style story marks painted over the color map only (no relief):
+  // broad rake/drag arcs, faded old footprints, and dried dark patches.
+  // Kept inset from the canvas edges so the repeat tiling shows no seams.
+  {
+    const g = sandCanvas.getContext("2d");
+    const markRand = (index, salt) => noiseHash2(index, salt, 407);
+    // Raked wind ripples: sunlit crest stroke with a shaded trough just below,
+    // like the reference. Integer sine periods across the canvas keep the
+    // horizontal tiling seamless.
+    const rippleStroke = (y0, amp, periods, phase, shift) => {
+      g.beginPath();
+      g.moveTo(-8, y0 + shift + Math.sin(phase) * amp);
+      for (let x = 0; x <= 1032; x += 16) {
+        g.lineTo(x, y0 + shift + Math.sin((x / 1024) * Math.PI * 2 * periods + phase) * amp);
+      }
+      g.stroke();
+    };
+    for (let index = 0; index < 56; index += 1) {
+      const y0 = index * 18.3 + markRand(index, 20) * 9;
+      const amp = 5 + markRand(index, 21) * 6;
+      const periods = 3 + Math.floor(markRand(index, 22) * 4);
+      const phase = markRand(index, 23) * 6.3;
+      g.lineWidth = 3.6;
+      g.strokeStyle = `rgba(255, 251, 235, ${0.055 + markRand(index, 24) * 0.04})`;
+      rippleStroke(y0, amp, periods, phase, 0);
+      g.lineWidth = 3;
+      g.strokeStyle = `rgba(130, 114, 84, ${0.045 + markRand(index, 25) * 0.04})`;
+      rippleStroke(y0, amp, periods, phase, 5);
+    }
+    g.lineWidth = 10;
+    for (let index = 0; index < 8; index += 1) {
+      g.strokeStyle = `rgba(132, 116, 88, ${0.035 + markRand(index, 1) * 0.035})`;
+      const startAngle = markRand(index, 2) * 6.3;
+      g.beginPath();
+      g.arc(
+        512 + (markRand(index, 3) - 0.5) * 560,
+        512 + (markRand(index, 4) - 0.5) * 560,
+        140 + markRand(index, 5) * 220,
+        startAngle,
+        startAngle + 1.2 + markRand(index, 6) * 1.6,
+      );
+      g.stroke();
+    }
+    for (let index = 0; index < 52; index += 1) {
+      const x = 60 + markRand(index, 7) * 904;
+      const y = 60 + markRand(index, 8) * 904;
+      g.save();
+      g.translate(x, y);
+      g.rotate(markRand(index, 9) * 6.3);
+      g.fillStyle = `rgba(118, 102, 76, ${0.03 + markRand(index, 10) * 0.035})`;
+      g.beginPath();
+      g.ellipse(0, -8, 6.4, 11, 0, 0, 7);
+      g.fill();
+      g.beginPath();
+      g.ellipse(0, 8, 5.2, 6.4, 0, 0, 7);
+      g.fill();
+      g.restore();
+    }
+    for (let index = 0; index < 12; index += 1) {
+      g.fillStyle = "rgba(116, 72, 52, 0.028)";
+      g.beginPath();
+      g.arc(80 + markRand(index, 11) * 864, 80 + markRand(index, 12) * 864, 20 + markRand(index, 13) * 44, 0, 7);
+      g.fill();
+    }
+  }
+  const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 6.5);
   const sandRoughCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
     const glint = tileableFbm(u, v, 230, 1, 19);
     const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
@@ -1323,14 +1401,14 @@ function createProceduralTextureSet() {
   const stoneCanvas = fieldToCanvas(stoneField, stoneSize, (height, u, v) => {
     const tint = tileableFbm(u, v, 2, 2, 83);
     const stain = tileableFbm(u, v, 5, 3, 29);
-    let r = clamp(lerpChannel(126, 202, height) + tint * 7 - 4, 0, 255);
-    let g = clamp(lerpChannel(124, 198, height) + tint * 8 - 4, 0, 255);
-    let b = clamp(lerpChannel(118, 190, height) + tint * 12 - 5, 0, 255);
+    let r = clamp(lerpChannel(172, 226, height) + tint * 5 - 2, 0, 255);
+    let g = clamp(lerpChannel(168, 222, height) + tint * 5 - 2, 0, 255);
+    let b = clamp(lerpChannel(156, 210, height) + tint * 7 - 3, 0, 255);
     if (stain > 0.62) {
-      const t = clamp((stain - 0.62) * 1.6, 0, 1) * 0.35;
-      r = lerpChannel(r, 92, t);
-      g = lerpChannel(g, 92, t);
-      b = lerpChannel(b, 88, t);
+      const t = clamp((stain - 0.62) * 1.6, 0, 1) * 0.16;
+      r = lerpChannel(r, 145, t);
+      g = lerpChannel(g, 142, t);
+      b = lerpChannel(b, 132, t);
     }
     return [r, g, b];
   });
@@ -1392,22 +1470,22 @@ function createProceduralTextureSet() {
   const blockCanvas = fieldToCanvas(blockField, blockSize, (height, u, v) => {
     const tint = tileableFbm(u, v, 3, 2, 37);
     const streak = tileableFbm(u, v, 12, 3, 67);
-    let r = clamp(lerpChannel(108, 196, height) + tint * 7 - 4, 0, 255);
-    let g = clamp(lerpChannel(108, 190, height) + tint * 8 - 4, 0, 255);
-    let b = clamp(lerpChannel(104, 182, height) + tint * 13 - 5, 0, 255);
-    if (streak > 0.55) {
-      const t = clamp((streak - 0.55) * 2.0, 0, 1) * 0.5;
-      r = lerpChannel(r, 82, t);
-      g = lerpChannel(g, 78, t);
-      b = lerpChannel(b, 70, t);
+    let r = clamp(lerpChannel(186, 238, height) + tint * 5 - 2, 0, 255);
+    let g = clamp(lerpChannel(181, 234, height) + tint * 5 - 2, 0, 255);
+    let b = clamp(lerpChannel(166, 218, height) + tint * 7 - 3, 0, 255);
+    if (streak > 0.64) {
+      const t = clamp((streak - 0.64) * 1.7, 0, 1) * 0.18;
+      r = lerpChannel(r, 148, t);
+      g = lerpChannel(g, 143, t);
+      b = lerpChannel(b, 128, t);
     }
     // cool mineral base-wash: low walls keep dusty warmth, upper tiers pick up
     // more grey-blue sky bounce so stone separates from sand.
     const coolRise = smoothstep(0.18, 0.9, v);
     const ochreFade = Math.max(0, 1 - v * 2.6);
-    r = clamp(Math.round(r * (1 - ochreFade * 0.1) + ochreFade * 4 - coolRise * 8), 0, 255);
-    g = clamp(Math.round(g * (1 - ochreFade * 0.05) + ochreFade * 2 + coolRise * 5), 0, 255);
-    b = clamp(Math.round(b + coolRise * 22), 0, 255);
+    r = clamp(Math.round(r * (1 - ochreFade * 0.04) + ochreFade * 3 - coolRise * 2), 0, 255);
+    g = clamp(Math.round(g * (1 - ochreFade * 0.025) + ochreFade * 2 + coolRise * 1), 0, 255);
+    b = clamp(Math.round(b + coolRise * 7), 0, 255);
     return [r, g, b];
   });
   const blockNormalCanvas = fieldToNormalCanvas(blockField, blockSize, 6);
@@ -1863,6 +1941,10 @@ function buildSky() {
     }),
   );
   skyDome.frustumCulled = false;
+  // Painted first (before the no-depth sand floor at -100) so the floor's
+  // texture shows over the sky without the floor ever writing depth — see
+  // the sandMaterial comment in buildArenaShell.
+  skyDome.renderOrder = -200;
   scene.add(skyDome);
 
   const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x565247, 0.38);
@@ -2079,7 +2161,7 @@ function buildBirds() {
 
 function buildArenaShell() {
   const stoneMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0xb8b3a4,
+    color: 0xdad3c2,
     roughness: 0.86,
     metalness: 0.03,
     clearcoat: 0.06,
@@ -2089,7 +2171,7 @@ function buildArenaShell() {
     roughnessMap: proceduralTextures.seatStoneRough,
   });
   const darkStoneMaterial = new THREE.MeshStandardMaterial({
-    color: 0x747a76,
+    color: 0xb8b0a0,
     roughness: 0.96,
     metalness: 0.02,
     map: proceduralTextures.bowlStone,
@@ -2098,20 +2180,38 @@ function buildArenaShell() {
     roughnessMap: proceduralTextures.bowlStoneRough,
   });
   const sandMaterial = new THREE.MeshStandardMaterial({
-    color: 0xf1dfbd,
+    color: 0xfffbee,
     map: proceduralTextures.arenaSand,
     normalMap: proceduralTextures.arenaSandNormal,
-    normalScale: new THREE.Vector2(0.36, 0.36),
+    normalScale: new THREE.Vector2(0.2, 0.2),
     roughnessMap: proceduralTextures.arenaSandRough,
-    roughness: 0.88,
+    roughness: 0.96,
     metalness: 0,
     side: THREE.DoubleSide,
     depthTest: true,
+    // depthWrite stays OFF and the material stays opaque: fighter feet dip
+    // below the plane during stance/steps, so any depth interaction (writing
+    // depth, or drawing after the fighters in the transparent pass) slices
+    // their legs at the sand line. The floor must only ever paint over the
+    // skydome — which draws first (renderOrder -200) — and never over
+    // anything else.
     depthWrite: false,
   });
   sandMaterial.name = "singlePlaneSandLookMaterial";
 
-  const arenaFloor = new THREE.Mesh(new THREE.PlaneGeometry(38, 26), sandMaterial);
+  const arenaFloorGeometry = new THREE.PlaneGeometry(38, 26, 128, 96);
+  const floorPositions = arenaFloorGeometry.attributes.position;
+  for (let index = 0; index < floorPositions.count; index += 1) {
+    const x = floorPositions.getX(index);
+    const z = floorPositions.getY(index);
+    const edgeFade = 1 - smoothstep(11.4, 13, Math.abs(z));
+    const lane = Math.exp(-(z * z) / 10);
+    const broad = Math.sin(x * 0.48 + Math.sin(z * 0.22) * 1.8) * 0.009;
+    const raked = Math.sin(z * 2.25 + x * 0.28) * 0.007 + Math.sin(z * 4.6 + x * 0.42) * 0.003;
+    floorPositions.setZ(index, (broad + raked * (0.42 + lane * 0.58)) * edgeFade);
+  }
+  arenaFloorGeometry.computeVertexNormals();
+  const arenaFloor = new THREE.Mesh(arenaFloorGeometry, sandMaterial);
   arenaFloor.name = "singlePlaneSandLookFloor";
   arenaFloor.rotation.x = -Math.PI / 2;
   arenaFloor.position.y = GAME.sandSurfaceY;
@@ -2119,10 +2219,17 @@ function buildArenaShell() {
   arenaFloor.receiveShadow = true;
   arenaRoot.add(arenaFloor);
 
+  const rearWallSpan = CLEAN_REAR_WALL_SPAN;
+  const rearWallStart = CLEAN_REAR_WALL_START;
+  const rearCylinderStart = CLEAN_REAR_CYLINDER_START;
+  const pureRearBrickWall = true;
+  const backWallWidth = 48.0;
+  const backWallZ = -9.22;
+
   const retainingWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 1.8, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+    new THREE.BoxGeometry(backWallWidth, 1.8, 0.52),
     new THREE.MeshStandardMaterial({
-      color: 0xa9a094,
+      color: 0xe3ddcf,
       roughness: 0.92,
       metalness: 0.02,
       map: proceduralTextures.wallStone,
@@ -2131,16 +2238,15 @@ function buildArenaShell() {
       roughnessMap: proceduralTextures.wallStoneRough,
     }),
   );
-  retainingWall.scale.set(19.7, 1, 13.6);
-  retainingWall.position.y = 1.02;
+  retainingWall.position.set(0, 1.02, backWallZ);
   retainingWall.castShadow = true;
   retainingWall.receiveShadow = true;
-  arenaRoot.add(retainingWall);
+  if (!USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(retainingWall);
+  }
 
-  const rearWallSpan = Math.PI * 0.68;
-  const rearWallStart = -Math.PI * 0.5 - rearWallSpan * 0.5;
   const rearWallMaterial = new THREE.MeshStandardMaterial({
-    color: 0xbdb5a2,
+    color: 0xe3ddcf,
     roughness: 0.93,
     metalness: 0.02,
     map: proceduralTextures.wallStone,
@@ -2150,7 +2256,7 @@ function buildArenaShell() {
     side: THREE.DoubleSide,
   });
   const rearPodiumWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 4.5, 96, 1, true, rearWallStart, rearWallSpan),
+    new THREE.CylinderGeometry(1, 1, 4.5, 96, 1, true, rearCylinderStart, rearWallSpan),
     rearWallMaterial,
   );
   rearPodiumWall.name = "rearPodiumWall";
@@ -2158,10 +2264,12 @@ function buildArenaShell() {
   rearPodiumWall.position.y = 2.38;
   rearPodiumWall.castShadow = true;
   rearPodiumWall.receiveShadow = true;
-  arenaRoot.add(rearPodiumWall);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(rearPodiumWall);
+  }
 
   const rearWallCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 0.42, 96, 1, true, rearWallStart, rearWallSpan),
+    new THREE.CylinderGeometry(1, 1, 0.42, 96, 1, true, rearCylinderStart, rearWallSpan),
     darkStoneMaterial,
   );
   rearWallCap.name = "rearPodiumWallCap";
@@ -2169,7 +2277,9 @@ function buildArenaShell() {
   rearWallCap.position.y = 4.76;
   rearWallCap.castShadow = true;
   rearWallCap.receiveShadow = true;
-  arenaRoot.add(rearWallCap);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(rearWallCap);
+  }
 
   const rearWallBaseShadow = new THREE.Mesh(
     new THREE.RingGeometry(0.94, 1.02, 96, 1, rearWallStart, rearWallSpan),
@@ -2186,10 +2296,12 @@ function buildArenaShell() {
   rearWallBaseShadow.rotation.x = -Math.PI / 2;
   rearWallBaseShadow.scale.set(20.0, 14.0, 1);
   rearWallBaseShadow.position.y = 0.11;
-  arenaRoot.add(rearWallBaseShadow);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(rearWallBaseShadow);
+  }
 
   const rearArenaWallMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd2ccc0,
+    color: 0xeee7d7,
     roughness: 0.94,
     metalness: 0.015,
     map: proceduralTextures.wallStone,
@@ -2198,37 +2310,46 @@ function buildArenaShell() {
     roughnessMap: proceduralTextures.wallStoneRough,
     side: THREE.DoubleSide,
   });
+  const regularWallBottomY = 0.12;
+  const regularWallHeight = 5.46 * REGULAR_WALL_HEIGHT_SCALE;
+  const regularWallTopY = regularWallBottomY + regularWallHeight;
   const rearArenaWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 5.46, 96, 1, true, rearWallStart, rearWallSpan),
+    new THREE.CylinderGeometry(1, 1, regularWallHeight, 96, 1, true, rearCylinderStart, rearWallSpan),
     rearArenaWallMaterial,
   );
   rearArenaWall.name = "rearArenaFighterBackWall";
-  rearArenaWall.scale.set(18.25, 1, 11.35);
-  rearArenaWall.position.y = 2.85;
+  rearArenaWall.scale.set(18.8, 1, 12.8);
+  rearArenaWall.position.y = regularWallBottomY + regularWallHeight * 0.5;
   rearArenaWall.castShadow = true;
   rearArenaWall.receiveShadow = true;
-  arenaRoot.add(rearArenaWall);
+  if (USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(rearArenaWall);
+  }
 
   const rearArenaWallCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, 0.3, 96, 1, true, rearWallStart, rearWallSpan),
+    new THREE.CylinderGeometry(1, 1, 0.3, 96, 1, true, rearCylinderStart, rearWallSpan),
     darkStoneMaterial,
   );
   rearArenaWallCap.name = "rearArenaFighterBackWallCap";
-  rearArenaWallCap.scale.set(18.48, 1, 11.52);
-  rearArenaWallCap.position.y = 5.68;
+  rearArenaWallCap.scale.set(19.12, 1, 13.08);
+  rearArenaWallCap.position.y = regularWallTopY + 0.1;
   rearArenaWallCap.castShadow = true;
   rearArenaWallCap.receiveShadow = true;
-  arenaRoot.add(rearArenaWallCap);
+  if (USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(rearArenaWallCap);
+  }
 
   const continuousBackWall = new THREE.Mesh(
-    new THREE.BoxGeometry(54, 5.395, 0.42),
+    new THREE.BoxGeometry(backWallWidth, 5.395, 0.58),
     rearArenaWallMaterial,
   );
-  continuousBackWall.name = "continuousHorizontalBackWall";
-  continuousBackWall.position.set(0, 2.8025, -9.35);
+  continuousBackWall.name = "continuousCurvedBackWall";
+  continuousBackWall.position.set(0, 2.8025, backWallZ - 0.08);
   continuousBackWall.castShadow = true;
   continuousBackWall.receiveShadow = true;
-  arenaRoot.add(continuousBackWall);
+  if (!USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(continuousBackWall);
+  }
 
   const continuousBackWallCap = new THREE.Mesh(
     new THREE.BoxGeometry(54.6, 0.26, 0.58),
@@ -2238,7 +2359,9 @@ function buildArenaShell() {
   continuousBackWallCap.position.set(0, 5.625, -9.35);
   continuousBackWallCap.castShadow = true;
   continuousBackWallCap.receiveShadow = true;
-  arenaRoot.add(continuousBackWallCap);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(continuousBackWallCap);
+  }
 
   const upperGalleryMaterial = new THREE.MeshStandardMaterial({
     color: 0xe4ddcd,
@@ -2266,7 +2389,9 @@ function buildArenaShell() {
   continuousBackWallUpperLedge.position.set(0, 5.92, -9.42);
   continuousBackWallUpperLedge.castShadow = true;
   continuousBackWallUpperLedge.receiveShadow = true;
-  arenaRoot.add(continuousBackWallUpperLedge);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(continuousBackWallUpperLedge);
+  }
 
   const continuousBackWallUpperGallery = new THREE.Mesh(
     new THREE.BoxGeometry(55, 1.05, 0.5),
@@ -2276,7 +2401,9 @@ function buildArenaShell() {
   continuousBackWallUpperGallery.position.set(0, 6.48, -9.48);
   continuousBackWallUpperGallery.castShadow = true;
   continuousBackWallUpperGallery.receiveShadow = true;
-  arenaRoot.add(continuousBackWallUpperGallery);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(continuousBackWallUpperGallery);
+  }
 
   const continuousBackWallUpperCap = new THREE.Mesh(
     new THREE.BoxGeometry(55.5, 0.18, 0.58),
@@ -2286,7 +2413,133 @@ function buildArenaShell() {
   continuousBackWallUpperCap.position.set(0, 7.12, -9.47);
   continuousBackWallUpperCap.castShadow = true;
   continuousBackWallUpperCap.receiveShadow = true;
-  arenaRoot.add(continuousBackWallUpperCap);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(continuousBackWallUpperCap);
+  }
+
+  // Reference-style wall crown: a rounded pale coping rail lying along the top
+  // of the brick wall, with a recessed parapet band behind it before the crowd
+  // terraces (the "cap torus + tier front" look from the Ludus Magnus ref).
+  const backWallCoping = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.3, 0.3, backWallWidth + 0.9, 14),
+    stoneMaterial,
+  );
+  backWallCoping.name = "backWallCopingRail";
+  backWallCoping.rotation.z = Math.PI / 2;
+  backWallCoping.position.set(0, 5.6, backWallZ - 0.08);
+  backWallCoping.castShadow = true;
+  backWallCoping.receiveShadow = true;
+  if (!USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(backWallCoping);
+  }
+
+  const backWallParapetBand = new THREE.Mesh(
+    new THREE.BoxGeometry(backWallWidth, 0.95, 0.5),
+    upperGalleryMaterial,
+  );
+  backWallParapetBand.name = "backWallParapetBand";
+  backWallParapetBand.position.set(0, 6.32, backWallZ - 0.72);
+  backWallParapetBand.castShadow = true;
+  backWallParapetBand.receiveShadow = true;
+  if (!USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(backWallParapetBand);
+  }
+
+  const backWallParapetCap = new THREE.Mesh(
+    new THREE.BoxGeometry(backWallWidth + 0.5, 0.16, 0.62),
+    upperGalleryShadowMaterial,
+  );
+  backWallParapetCap.name = "backWallParapetCap";
+  backWallParapetCap.position.set(0, 6.87, backWallZ - 0.72);
+  backWallParapetCap.castShadow = true;
+  backWallParapetCap.receiveShadow = true;
+  if (!USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(backWallParapetCap);
+  }
+
+  const galleryApronMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd8d0c1,
+    roughness: 0.92,
+    metalness: 0.012,
+    map: proceduralTextures.wallStone,
+    normalMap: proceduralTextures.wallStoneNormal,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+    roughnessMap: proceduralTextures.wallStoneRough,
+    side: THREE.DoubleSide,
+  });
+  const galleryCourseMaterial = new THREE.MeshStandardMaterial({
+    color: 0xaaa18f,
+    roughness: 0.95,
+    metalness: 0.015,
+    map: proceduralTextures.bowlStone,
+    normalMap: proceduralTextures.bowlStoneNormal,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    side: THREE.DoubleSide,
+  });
+
+  // "Banner wall": the differentiated balcony wall sitting above the regular
+  // fighter-facing wall. All of its vertical measurements scale from the
+  // regular wall top so the two architectural storeys remain joined.
+  const bannerWallBaseY = regularWallTopY;
+  const curvedBackWallParapetBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 0.28 * BANNER_WALL_HEIGHT_SCALE, 128, 1, true, rearCylinderStart, rearWallSpan),
+    galleryCourseMaterial,
+  );
+  curvedBackWallParapetBase.name = "curvedBackWallGalleryBase";
+  curvedBackWallParapetBase.scale.set(19.34, 1, 13.18);
+  curvedBackWallParapetBase.position.y = bannerWallBaseY + 0.14 * BANNER_WALL_HEIGHT_SCALE;
+  curvedBackWallParapetBase.castShadow = true;
+  curvedBackWallParapetBase.receiveShadow = true;
+
+  const curvedBackWallParapet = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 1.18 * BANNER_WALL_HEIGHT_SCALE, 128, 1, true, rearCylinderStart, rearWallSpan),
+    galleryApronMaterial,
+  );
+  curvedBackWallParapet.name = "curvedBackWallParapet";
+  curvedBackWallParapet.scale.set(19.16, 1, 13.02);
+  curvedBackWallParapet.position.y = bannerWallBaseY + 0.69 * BANNER_WALL_HEIGHT_SCALE;
+  curvedBackWallParapet.castShadow = true;
+  curvedBackWallParapet.receiveShadow = true;
+
+  const curvedBackWallParapetCourse = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 0.1 * BANNER_WALL_HEIGHT_SCALE, 128, 1, true, rearCylinderStart, rearWallSpan),
+    galleryCourseMaterial,
+  );
+  curvedBackWallParapetCourse.name = "curvedBackWallGalleryCourse";
+  curvedBackWallParapetCourse.scale.set(19.25, 1, 13.1);
+  curvedBackWallParapetCourse.position.y = bannerWallBaseY + 0.74 * BANNER_WALL_HEIGHT_SCALE;
+  curvedBackWallParapetCourse.castShadow = true;
+  curvedBackWallParapetCourse.receiveShadow = true;
+
+  const curvedBackWallParapetCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(1, 1, 0.24 * BANNER_WALL_HEIGHT_SCALE, 128, 1, true, rearCylinderStart, rearWallSpan),
+    galleryCourseMaterial,
+  );
+  curvedBackWallParapetCap.name = "curvedBackWallParapetCap";
+  curvedBackWallParapetCap.scale.set(19.42, 1, 13.25);
+  curvedBackWallParapetCap.position.y = bannerWallBaseY + 1.38 * BANNER_WALL_HEIGHT_SCALE;
+  curvedBackWallParapetCap.castShadow = true;
+  curvedBackWallParapetCap.receiveShadow = true;
+
+  const curvedBackWallGalleryWalk = new THREE.Mesh(
+    new THREE.RingGeometry(0.965, 1.018, 128, 1, rearWallStart, rearWallSpan),
+    galleryApronMaterial,
+  );
+  curvedBackWallGalleryWalk.name = "curvedBackWallGalleryWalk";
+  curvedBackWallGalleryWalk.rotation.x = -Math.PI / 2;
+  curvedBackWallGalleryWalk.scale.set(19.2, 13.08, 1);
+  curvedBackWallGalleryWalk.position.y = bannerWallBaseY + 1.51 * BANNER_WALL_HEIGHT_SCALE;
+  curvedBackWallGalleryWalk.receiveShadow = true;
+
+  if (USE_CURVED_REAR_ARENA) {
+    arenaRoot.add(
+      curvedBackWallParapetBase,
+      curvedBackWallParapet,
+      curvedBackWallParapetCourse,
+      curvedBackWallParapetCap,
+      curvedBackWallGalleryWalk,
+    );
+  }
 
   const rearWallDetailMaterial = new THREE.MeshStandardMaterial({
     color: 0xb8ae9c,
@@ -2322,7 +2575,9 @@ function buildArenaShell() {
     mesh.position.set(0, course.y, detailFrontZ);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    arenaRoot.add(mesh);
+    if (!pureRearBrickWall) {
+      arenaRoot.add(mesh);
+    }
   }
 
   const rearWallStains = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), rearWallStainMaterial, 42);
@@ -2336,7 +2591,9 @@ function buildArenaShell() {
     rearWallStains.setMatrixAt(index, tempMatrix);
   }
   rearWallStains.instanceMatrix.needsUpdate = true;
-  arenaRoot.add(rearWallStains);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(rearWallStains);
+  }
 
   const continuousBackWallBaseShadow = new THREE.Mesh(
     new THREE.PlaneGeometry(54, 1.2),
@@ -2352,10 +2609,12 @@ function buildArenaShell() {
   continuousBackWallBaseShadow.name = "continuousHorizontalBackWallBaseShadow";
   continuousBackWallBaseShadow.rotation.x = -Math.PI / 2;
   continuousBackWallBaseShadow.position.set(0, 0.12, -9.08);
-  arenaRoot.add(continuousBackWallBaseShadow);
+  if (!pureRearBrickWall) {
+    arenaRoot.add(continuousBackWallBaseShadow);
+  }
 
   const jointMaterial = new THREE.MeshStandardMaterial({
-    color: 0x726a5f,
+    color: 0xc7bba8,
     roughness: 1,
     metalness: 0.01,
   });
@@ -2372,7 +2631,7 @@ function buildArenaShell() {
       const offset = row % 2 === 0 ? 0 : 0.5;
       for (let segment = 0; segment < band.segments; segment += 1) {
         const angle = ((segment + offset) / band.segments) * Math.PI * 2;
-        if (isInFrontClearLane(angle)) {
+        if (!isInRearCleanWall(angle)) {
           continue;
         }
         const position = ellipsePoint(band.radiusX, band.radiusZ, angle, y);
@@ -2404,7 +2663,7 @@ function buildArenaShell() {
   const courseY = 1.85;
   for (let seg = 0; seg < courseSegments; seg += 1) {
     const angle = (seg / courseSegments) * Math.PI * 2;
-    if (isInFrontClearLane(angle)) {
+    if (!isInRearCleanWall(angle) || pureRearBrickWall) {
       continue;
     }
     const position = ellipsePoint(courseRX, courseRZ, angle, courseY);
@@ -2439,7 +2698,7 @@ function buildArenaShell() {
     const friezeCandidates = [];
     for (let seg = 0; seg < courseSegments; seg += 2) {
       const angle = (seg / courseSegments) * Math.PI * 2;
-      if (isInFrontClearLane(angle)) {
+      if (!isInRearCleanWall(angle) || pureRearBrickWall) {
         continue;
       }
       friezeCandidates.push(angle);
@@ -2502,7 +2761,7 @@ function buildArenaShell() {
   const dentilY = 1.72;
   for (let seg = 0; seg < dentilSegments; seg += 1) {
     const angle = (seg / dentilSegments) * Math.PI * 2;
-    if (isInFrontClearLane(angle)) {
+    if (!isInRearCleanWall(angle) || pureRearBrickWall) {
       continue;
     }
     if (seg % 2 === 0) {
@@ -2531,12 +2790,12 @@ function buildArenaShell() {
   // hero-gate angles, plus small recessed plaques between alternating pairs.
   {
     const pilasterMaterial = new THREE.MeshStandardMaterial({
-      color: 0x9d9283,
+      color: 0xd2c9b8,
       roughness: 0.9,
       metalness: 0.02,
     });
     const plaqueMaterial = new THREE.MeshStandardMaterial({
-      color: 0x7c7368,
+      color: 0xbfb4a1,
       roughness: 0.95,
       metalness: 0.01,
     });
@@ -2554,7 +2813,7 @@ function buildArenaShell() {
     const pilasterCandidates = [];
     for (let seg = 0; seg < pilasterSegments; seg += 1) {
       const angle = (seg / pilasterSegments) * Math.PI * 2;
-      if (isInFrontClearLane(angle)) {
+      if (!isInRearCleanWall(angle) || pureRearBrickWall) {
         continue;
       }
       if (gateAngles.some((gateAngle) => isInAngularGap(angle, gateAngle, gateAvoidWidth))) {
@@ -2664,8 +2923,8 @@ function buildArenaShell() {
         128,
         1,
         true,
-        FRONT_GAP_START,
-        Math.PI * 2 - FRONT_GAP_ANGLE,
+        CLEAN_REAR_CYLINDER_START,
+        CLEAN_REAR_WALL_SPAN,
       ),
       layer.material,
     );
@@ -2686,7 +2945,7 @@ function buildArenaShell() {
   ];
   for (const cornice of tierCornices) {
     const ring = new THREE.Mesh(
-      new THREE.CylinderGeometry(1, 1, cornice.height, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+      new THREE.CylinderGeometry(1, 1, cornice.height, 128, 1, true, CLEAN_REAR_CYLINDER_START, CLEAN_REAR_WALL_SPAN),
       darkStoneMaterial,
     );
     ring.scale.set(cornice.radiusX, 1, cornice.radiusZ);
@@ -2717,7 +2976,7 @@ function buildArenaShell() {
     for (const ring of stainRings) {
       for (let i = 0; i < ring.count; i += 1) {
         const angle = Math.random() * Math.PI * 2;
-        if (isInFrontClearLane(angle)) {
+        if (!isInRearCleanWall(angle)) {
           continue;
         }
         const y = ring.yLo + Math.random() * (ring.yHi - ring.yLo);
@@ -2741,43 +3000,74 @@ function buildArenaShell() {
     arenaRoot.add(stains);
   }
 
-  const seatRows = 14;
-  const seatSegments = 104;
-  const seatGeometry = new THREE.BoxGeometry(1.45, 0.34, 0.94);
-  const seats = new THREE.InstancedMesh(seatGeometry, stoneMaterial, seatRows * seatSegments);
+  // Continuous concrete stair terraces: long stepped rings (riser + tread)
+  // instead of the old per-segment seat blocks, so the bowl reads as real
+  // coliseum stairs. Row heights match the old seat-block tops exactly, so
+  // the crowd keeps sitting on the treads. Same front clear lane as before.
+  const stairRows = 14;
+  const stairSegments = 192;
+  const stairArcStart = CLEAN_REAR_WALL_START;
+  const stairArcLength = CLEAN_REAR_WALL_SPAN;
+  const stairPositions = [];
+  const stairUvs = [];
+  const stairColors = [];
+  const stairIndices = [];
+  const stairColor = new THREE.Color();
+
+  // One quad strip per surface (riser = vertical face, tread = walking
+  // surface). Strips share ring vertices for smooth shading around the bowl
+  // but not with each other, keeping the step edge crisp.
+  const pushStairStrip = (row, innerA, innerB, innerY, outerA, outerB, outerY, vLo, vHi) => {
+    const base = stairPositions.length / 3;
+    for (let i = 0; i <= stairSegments; i += 1) {
+      const angle = stairArcStart + (i / stairSegments) * stairArcLength;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const u = (i / stairSegments) * 64;
+      stairPositions.push(cos * innerA, innerY, sin * innerB, cos * outerA, outerY, sin * outerB);
+      stairUvs.push(u, vLo, u, vHi);
+      // per-course tonal wear so the tiers stop reading as one flat slab
+      const wear = ((row % 3) - 1) * 0.022 + (((i * 7 + row * 13) % 5) - 2) * 0.012;
+      stairColor.setHex(0xffffff).offsetHSL(0, 0, wear);
+      stairColors.push(stairColor.r, stairColor.g, stairColor.b, stairColor.r, stairColor.g, stairColor.b);
+    }
+    for (let i = 0; i < stairSegments; i += 1) {
+      const a = base + i * 2;
+      const b = base + i * 2 + 1;
+      const c = base + i * 2 + 2;
+      const d = base + i * 2 + 3;
+      stairIndices.push(a, c, b, b, c, d);
+    }
+  };
+
+  for (let row = 0; row < stairRows; row += 1) {
+    // Lower terrace steps sit in front of the plain fighter wall from this
+    // camera and read like stray side stairs. Keep stair geometry only above
+    // the wall where the crowd begins.
+    if (row < 8) {
+      continue;
+    }
+    const innerA = 20.03 + row * 0.78;
+    const innerB = 13.43 + row * 0.68;
+    const treadY = 0.95 + row * 0.63;
+    const riserY = treadY - 0.63;
+    pushStairStrip(row, innerA, innerB, riserY, innerA, innerB, treadY, 0, 0.44);
+    pushStairStrip(row, innerA, innerB, treadY, innerA + 0.78, innerB + 0.68, treadY, 0.44, 1.1);
+  }
+
+  const stairGeometry = new THREE.BufferGeometry();
+  stairGeometry.setAttribute("position", new THREE.Float32BufferAttribute(stairPositions, 3));
+  stairGeometry.setAttribute("uv", new THREE.Float32BufferAttribute(stairUvs, 2));
+  stairGeometry.setAttribute("color", new THREE.Float32BufferAttribute(stairColors, 3));
+  stairGeometry.setIndex(stairIndices);
+  stairGeometry.computeVertexNormals();
+
+  const stairMaterial = stoneMaterial.clone();
+  stairMaterial.vertexColors = true;
+  const seats = new THREE.Mesh(stairGeometry, stairMaterial);
+  seats.name = "terraceStairs";
   seats.castShadow = true;
   seats.receiveShadow = true;
-
-  let seatIndex = 0;
-  for (let row = 0; row < seatRows; row += 1) {
-    const radiusX = 20.5 + row * 0.78;
-    const radiusZ = 13.9 + row * 0.68;
-    const height = 0.78 + row * 0.63;
-
-    for (let segment = 0; segment < seatSegments; segment += 1) {
-      const angle = (segment / seatSegments) * Math.PI * 2;
-      if (segment % 13 === 0 || segment % 13 === 1 || isInFrontClearLane(angle)) {
-        continue;
-      }
-      const position = ellipsePoint(radiusX, radiusZ, angle, height);
-      const tangent = ellipseTangent(radiusX, radiusZ, angle);
-      const yaw = Math.atan2(tangent.x, tangent.z);
-      tempQuaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
-      tempScale.set(1, 1, 1);
-      tempMatrix.compose(position, tempQuaternion, tempScale);
-      seats.setMatrixAt(seatIndex, tempMatrix);
-      // per-block tonal wear so the tiers stop reading as one flat slab
-      tempColor.setHex(0xffffff);
-      tempColor.offsetHSL(0, 0, ((row % 3) - 1) * 0.022 + (((segment * 13 + row * 7) % 5) - 2) * 0.014);
-      seats.setColorAt(seatIndex, tempColor);
-      seatIndex += 1;
-    }
-  }
-  seats.count = seatIndex;
-  seats.instanceMatrix.needsUpdate = true;
-  if (seats.instanceColor) {
-    seats.instanceColor.needsUpdate = true;
-  }
   arenaRoot.add(seats);
 
   return { arenaFloor, retainingWall, rearPodiumWall, rearWallCap, seats, brickJoints };
@@ -2906,7 +3196,7 @@ function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth
   let baseIndex = 0;
   for (let index = 0; index < count; index += 1) {
     const angle = (index / count) * Math.PI * 2;
-    if (isInFrontClearLane(angle)) {
+    if (!isInRearCleanWall(angle)) {
       continue;
     }
     const center = ellipsePoint(radiusX, radiusZ, angle, y);
@@ -3077,7 +3367,7 @@ function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth
     { y: y - postHeight * 0.5 - 0.18, height: 0.48, grow: 0.22 },
   ]) {
     const ring = new THREE.Mesh(
-      new THREE.CylinderGeometry(1, 1, band.height, 128, 1, true, FRONT_GAP_START, Math.PI * 2 - FRONT_GAP_ANGLE),
+      new THREE.CylinderGeometry(1, 1, band.height, 128, 1, true, CLEAN_REAR_CYLINDER_START, CLEAN_REAR_WALL_SPAN),
       postMaterial,
     );
     ring.scale.set(radiusX + band.grow, 1, radiusZ + band.grow);
@@ -3186,6 +3476,7 @@ function buildImperialBox() {
   const group = new THREE.Group();
   group.position.set(0, 2.15, -12.15);
   arenaRoot.add(group);
+  const showWallFacingImperialBase = false;
 
   const stoneMaterial = new THREE.MeshStandardMaterial({
     color: 0xbdb4a6,
@@ -3215,36 +3506,48 @@ function buildImperialBox() {
   base.position.y = 2.18;
   base.castShadow = true;
   base.receiveShadow = true;
-  group.add(base);
+  if (showWallFacingImperialBase) {
+    group.add(base);
+  }
 
   const royalFacade = new THREE.Mesh(new THREE.BoxGeometry(9.55, 2.02, 0.42), redMaterial);
   royalFacade.position.set(0, 3.88, 2.47);
   royalFacade.castShadow = true;
   royalFacade.receiveShadow = true;
-  group.add(royalFacade);
+  if (showWallFacingImperialBase) {
+    group.add(royalFacade);
+  }
 
   const royalFacadeTop = new THREE.Mesh(new THREE.BoxGeometry(9.75, 0.18, 0.5), goldMaterial);
   royalFacadeTop.position.set(0, 4.96, 2.48);
   royalFacadeTop.castShadow = true;
-  group.add(royalFacadeTop);
+  if (showWallFacingImperialBase) {
+    group.add(royalFacadeTop);
+  }
 
   const royalFacadeBase = new THREE.Mesh(new THREE.BoxGeometry(9.35, 0.14, 0.44), goldMaterial);
   royalFacadeBase.position.set(0, 2.82, 2.48);
   royalFacadeBase.castShadow = true;
-  group.add(royalFacadeBase);
+  if (showWallFacingImperialBase) {
+    group.add(royalFacadeBase);
+  }
 
   const balcony = new THREE.Mesh(new THREE.BoxGeometry(7.8, 1.65, 2.7), stoneMaterial);
   balcony.position.set(0, 5.5, 0.25);
   balcony.castShadow = true;
   balcony.receiveShadow = true;
-  group.add(balcony);
+  if (showWallFacingImperialBase) {
+    group.add(balcony);
+  }
 
   const recess = new THREE.Mesh(
     new THREE.BoxGeometry(6.2, 2.8, 1.6),
     new THREE.MeshBasicMaterial({ color: 0x24160f }),
   );
   recess.position.set(0, 5.35, -0.95);
-  group.add(recess);
+  if (showWallFacingImperialBase) {
+    group.add(recess);
+  }
 
   const gate = new THREE.Mesh(
     new THREE.PlaneGeometry(2.6, 3),
@@ -3254,18 +3557,12 @@ function buildImperialBox() {
     }),
   );
   gate.position.set(0, 1.8, 2.42);
-  group.add(gate);
-
-  for (let step = 0; step < 7; step += 1) {
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(7 - step * 0.55, 0.28, 1),
-      stoneMaterial,
-    );
-    mesh.position.set(0, 0.18 + step * 0.18, 3.5 + step * 0.62);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+  if (showWallFacingImperialBase) {
+    group.add(gate);
   }
+
+  // Keep the fighter-facing rear wall pure brick: no royal-box stairs or
+  // platform should protrude through the wall behind the gladiators.
 
   for (const x of [-4.32, 4.32]) {
     const column = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 3.32, 20), goldMaterial);
@@ -3311,8 +3608,8 @@ function buildImperialBox() {
   canopyFront.userData.amplitude = 0.08;
   group.add(canopyFront);
 
-  const banner = new THREE.Mesh(new THREE.PlaneGeometry(9.35, 1.72, 30, 8), redMaterial);
-  banner.position.set(0, 3.9, 2.72);
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(8.45, 0.58, 30, 8), redMaterial);
+  banner.position.set(0, 7.4, 2.72);
   banner.userData.base = Float32Array.from(banner.geometry.attributes.position.array);
   banner.userData.phase = 0.28;
   banner.userData.amplitude = 0.04;
@@ -3398,7 +3695,7 @@ function buildVelarium() {
 
   for (let index = 0; index < 22; index += 1) {
     const angle = (index / 22) * Math.PI * 2;
-    if (index % 6 === 2 || isInFrontClearLane(angle)) {
+    if (index % 6 === 2 || !isInRearCleanWall(angle)) {
       continue;
     }
     const anchor = ellipsePoint(30.2, 22.5, angle, 16.5);
@@ -3468,7 +3765,7 @@ function buildBanners() {
   const banners = [];
   for (let index = 0; index < 18; index += 1) {
     const angle = (index / 18) * Math.PI * 2;
-    if (isInFrontClearLane(angle)) {
+    if (!isInRearCleanWall(angle)) {
       continue;
     }
     const banner = new THREE.Mesh(
@@ -3494,7 +3791,7 @@ function buildBanners() {
   // Lower-tier banners behind the fighters at retaining wall height
   for (let index = 0; index < 8; index += 1) {
     const angle = (index / 8) * Math.PI * 2;
-    if (isInFrontClearLane(angle)) {
+    if (!isInRearCleanWall(angle)) {
       continue;
     }
     const lowerBanner = new THREE.Mesh(
@@ -3559,7 +3856,7 @@ function buildPennants() {
     for (let aisle = 0; aisle < seatSegments / aisleStride; aisle += 1) {
       const segment = aisle * aisleStride + 0.5;
       const angle = (segment / seatSegments) * Math.PI * 2;
-      if (isInFrontClearLane(angle)) {
+      if (!isInRearCleanWall(angle)) {
         continue;
       }
       placements.push({ angle, radiusX, radiusZ, baseY, colorIndex: (row + aisle) % flagColors.length });
@@ -3653,10 +3950,10 @@ function setCrowdDetailInstance(mesh, index, person, position, yaw, lift, side =
 }
 
 function buildCrowd() {
-  const nearRows = sceneQuality.crowdNearRows;
-  const farRows = sceneQuality.crowdFarRows;
-  const nearPerRow = sceneQuality.crowdPerRowNear;
-  const farPerRow = sceneQuality.crowdPerRowFar;
+  const nearRows = Math.max(sceneQuality.crowdNearRows, 8);
+  const farRows = Math.max(sceneQuality.crowdFarRows, 8);
+  const nearPerRow = Math.max(sceneQuality.crowdPerRowNear, 168);
+  const farPerRow = Math.max(sceneQuality.crowdPerRowFar, 176);
 
   const nearCrowd = new THREE.InstancedMesh(
     new THREE.CapsuleGeometry(0.14, 0.52, 4, 8),
@@ -3771,9 +4068,8 @@ function buildCrowd() {
         const angle = isCard
           ? (segment / perRow) * Math.PI * 2
           : ((seatSlot % seatSegmentsForCrowd) / seatSegmentsForCrowd) * Math.PI * 2;
-        const aisleSlot = seatSlot % 13;
-        const inSeatAisle = !isCard && aisleSlot < 1.65;
-        if (isInFrontClearLane(angle) || inSeatAisle || Math.random() > density) {
+        const inSeatAisle = false;
+        if (!isInRearCleanWall(angle) || inSeatAisle || Math.random() > density) {
           hideInstance(mesh, index);
           data.push({
             hidden: true,
@@ -3801,6 +4097,30 @@ function buildCrowd() {
         const placedRadiusX = radiusX + (Math.random() - 0.5) * (isCard ? 0.34 : 0.07) + (seated ? -0.08 : 0.02);
         const placedRadiusZ = radiusZ + (Math.random() - 0.5) * (isCard ? 0.28 : 0.05) + (seated ? -0.05 : 0.02);
         const placedBaseY = baseY + (seated ? -0.08 : 0.08) + Math.random() * (isCard ? 0.08 : 0.04);
+        const placedZ = Math.sin(placedAngle) * placedRadiusZ;
+        if (!USE_CURVED_REAR_ARENA && placedZ > CROWD_REAR_WALL_DEPTH) {
+          // The seating bowl curves toward the camera at both ends, while the
+          // fighter wall is now flat. Hide only seats that cross in front of
+          // that wall plane so no spectators appear to float on its side ledges.
+          hideInstance(mesh, index);
+          data.push({
+            hidden: true,
+            angle: placedAngle,
+            radiusX: placedRadiusX,
+            radiusZ: placedRadiusZ,
+            baseY: placedBaseY,
+            yaw: 0,
+            scale: new THREE.Vector3(),
+            phase: 0,
+            intensity: 0,
+            section: 0,
+            billboard: isCard,
+            hasHat: false,
+            hatHex: 0x000000,
+          });
+          index += 1;
+          continue;
+        }
         const position = ellipsePoint(placedRadiusX, placedRadiusZ, placedAngle, placedBaseY);
         const tangent = ellipseTangent(radiusX, radiusZ, placedAngle);
         const yaw = Math.atan2(tangent.x, tangent.z);
@@ -3878,16 +4198,16 @@ function buildCrowd() {
   const nearData = populateLayer({
     rows: nearRows,
     perRow: nearPerRow,
-    // Lift spectators above the fighter back wall; the lower stone tiers stay
-    // as architectural support instead of competing with the combat plane.
+    // Fill every visible rear terrace above the fighter wall. The arena now
+    // uses a rear-only arc, so open aisle gaps read as missing crowd.
     radiusXStart: 20.65,
     radiusZStart: 13.95,
-    baseYStart: 7.72,
+    baseYStart: 5.92,
     radiusXStep: 0.78,
     radiusZStep: 0.68,
     baseYStep: 0.63,
     densityNear: 1,
-    densityFar: 0.92,
+    densityFar: 1,
     mesh: nearCrowd,
     isCard: false,
   });
@@ -3897,12 +4217,12 @@ function buildCrowd() {
     perRow: farPerRow,
     radiusXStart: 25.8,
     radiusZStart: 17.9,
-    baseYStart: 10.35,
+    baseYStart: 10.1,
     radiusXStep: 0.74,
     radiusZStep: 0.58,
     baseYStep: 0.66,
-    densityNear: 0.9,
-    densityFar: 0.82,
+    densityNear: 1,
+    densityFar: 0.96,
     mesh: farCrowd,
     isCard: true,
   });
@@ -3997,18 +4317,21 @@ function buildCrowd() {
 }
 
 function buildGateDepthDressings() {
+  // The lower rear wall should read as plain brick with only the two guards in
+  // front. Do not add side-gate bars, door glows, columns, or stair dressings.
+  return [];
+
   // All three hero gates read as flat black voids: each archVoid box
   // (createArenaGateAsset in scripts/generate_assets.mjs) sits proud of the
   // door leaves, so its opaque front face is what the camera actually sees.
-  // Dress every void with a static iron portcullis + a warm depth glow so it
+  // Dress side voids with a static iron portcullis + a warm depth glow so they
   // reads as an occupied passage instead of a hole. Both pieces are pushed
   // forward of the gate's own geometry so they are never occluded by the
-  // void's opaque face. Placements mirror buildHeroGates; anchors sit 0.6/0.7
-  // inside the gate ring, matching the tuned center-gate anchor 17.6/12.1.
+  // void's opaque face. The rear-center dressing is omitted so the fighter
+  // back wall stays a clean brick surface.
   const gatePlacements = [
     { angle: -Math.PI * 0.2, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
     { angle: -Math.PI * 0.8, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
-    { angle: -Math.PI * 0.5, radiusX: 18.2, radiusZ: 12.8, y: 2.36, scale: 1.08 },
   ];
 
   // warm depth glow behind the bars, reusing the existing warm radial preset
@@ -5173,6 +5496,17 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
     metalness: 0.7,
     clearcoat: 0.2,
   });
+  const darkMetal = new THREE.MeshPhysicalMaterial({
+    color: 0xcfd2d6,
+    roughness: 0.32,
+    metalness: 0.86,
+    clearcoat: 0.18,
+  });
+  const plumeFiber = new THREE.MeshStandardMaterial({
+    color: accentColor,
+    roughness: 1,
+    metalness: 0,
+  });
   const toenail = new THREE.MeshStandardMaterial({ color: 0xf0d8bd, roughness: 0.78 });
 
   const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.72, 1.95, 5, 12), skin);
@@ -5191,18 +5525,43 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
   belt.position.y = 1.94;
   torso.add(belt);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 24), armor);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 28, 22), armor);
   head.position.y = 4.05;
+  head.scale.set(1.04, 0.9, 1.12);
   head.castShadow = true;
   torso.add(head);
 
-  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.9, 0.96), cloth);
-  crest.position.set(0, 4.6, 0);
-  crest.castShadow = true;
-  torso.add(crest);
+  const helmetBand = new THREE.Mesh(new THREE.TorusGeometry(0.43, 0.035, 10, 36), darkMetal);
+  helmetBand.position.set(0, 4.03, 0);
+  helmetBand.scale.set(1.05, 1.18, 1);
+  helmetBand.rotation.x = Math.PI / 2;
+  helmetBand.castShadow = true;
+  torso.add(helmetBand);
 
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.18), bronze);
-  visor.position.set(0, 3.95, 0.36);
+  const crest = new THREE.Group();
+  crest.position.set(0, 4.47, 0);
+  torso.add(crest);
+  const crestHolder = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 1.02), darkMetal);
+  crestHolder.castShadow = true;
+  crest.add(crestHolder);
+  for (let index = 0; index < 11; index += 1) {
+    const t = index / 10;
+    const arc = Math.sin(t * Math.PI);
+    const z = -0.48 + index * 0.096;
+    const clump = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), plumeFiber);
+    clump.position.set(((index % 3) - 1) * 0.035, 0.13 + arc * 0.2, z);
+    clump.scale.set(0.95 + arc * 0.45, 1.55 + arc * 0.8, 0.72);
+    clump.castShadow = true;
+    crest.add(clump);
+    const strand = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.34 + arc * 0.16, 4, 7), plumeFiber);
+    strand.position.set((index % 2 === 0 ? -1 : 1) * (0.085 + arc * 0.03), 0.17 + arc * 0.22, z);
+    strand.rotation.set((t - 0.5) * 0.75, 0, (index % 2 === 0 ? -1 : 1) * (0.24 + arc * 0.16));
+    strand.castShadow = true;
+    crest.add(strand);
+  }
+
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.16, 0.18), bronze);
+  visor.position.set(0, 3.95, 0.38);
   torso.add(visor);
 
   const shoulderLeft = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.52), armor);
@@ -5361,32 +5720,29 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
       return mesh;
     };
 
-    // Rounded human foot over a thin dark caliga sole. Ovals and toe beads are
-    // deliberately readable at the game camera distance; boxes read as hooves.
-    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), footLeather, [0.25, -0.15, 0], null).scale.set(5.15, 0.13, 1.18);
-    addFootMesh(new THREE.SphereGeometry(0.16, 22, 12), skin, [0.18, -0.075, footSide * -0.018], null).scale.set(3.25, 0.28, 0.72);
-    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), skin, [0.58, -0.065, footSide * -0.008], null).scale.set(2.05, 0.3, 1.2);
-    addFootMesh(new THREE.SphereGeometry(0.11, 14, 10), skin, [-0.28, -0.074, footSide * 0.012], null).scale.set(1.16, 0.34, 0.72);
+    // Coherent fallback silhouette: one thin sole, one instep, one toe shelf.
+    // Avoid bead-toes here too; the GLTF uses shallow cuts instead.
+    addFootMesh(new THREE.SphereGeometry(0.14, 18, 10), footLeather, [0.2, -0.155, 0], null).scale.set(4.85, 0.1, 1.04);
+    addFootMesh(new THREE.SphereGeometry(0.16, 22, 12), skin, [0.13, -0.055, footSide * -0.012], null).scale.set(2.72, 0.44, 0.66);
+    addFootMesh(new THREE.SphereGeometry(0.13, 18, 10), skin, [0.53, -0.055, footSide * -0.004], null).scale.set(1.68, 0.24, 1.04);
+    addFootMesh(new THREE.SphereGeometry(0.09, 14, 10), skin, [-0.28, -0.064, footSide * 0.01], null).scale.set(0.94, 0.42, 0.66);
+    addFootMesh(new THREE.SphereGeometry(0.055, 14, 8), skin, [0.74, -0.045, footSide * -0.108], null).scale.set(0.95, 0.24, 0.58);
 
-    const toeOffsets = [footSide * -0.132, footSide * -0.068, 0, footSide * 0.052, footSide * 0.094];
-    const toeScales = [
-      [0.9, 0.54, 0.72],
-      [0.78, 0.5, 0.62],
-      [0.68, 0.44, 0.54],
-      [0.58, 0.38, 0.46],
-      [0.48, 0.32, 0.38],
-    ];
-    for (let toeIndex = 0; toeIndex < toeOffsets.length; toeIndex += 1) {
-      addFootMesh(new THREE.SphereGeometry(0.1, 12, 8), skin, [1.05 - toeIndex * 0.018, 0.035, toeOffsets[toeIndex]], null).scale.set(...toeScales[toeIndex]);
-      addFootMesh(new THREE.SphereGeometry(0.046, 8, 6), toenail, [1.12 - toeIndex * 0.018, 0.08, toeOffsets[toeIndex]], null).scale.set(1.02, 0.18, 0.58);
+    for (let creaseIndex = 0; creaseIndex < 4; creaseIndex += 1) {
+      addFootMesh(
+        new THREE.BoxGeometry(0.01, 0.012, 0.07 - creaseIndex * 0.008),
+        toenail,
+        [0.72 - creaseIndex * 0.018, -0.018, footSide * (-0.068 + creaseIndex * 0.044)],
+        [0, footSide * 0.08, 0],
+      ).scale.set(0.7, 0.45, 1);
     }
 
-    for (const [strapX, strapLength] of [
-      [0.18, 0.28],
-      [0.5, 0.33],
-      [-0.16, 0.23],
+    for (const [strapX, strapLength, strapRadius] of [
+      [-0.08, 0.24, 0.024],
+      [0.22, 0.31, 0.026],
+      [0.42, 0.3, 0.024],
     ]) {
-      addFootMesh(new THREE.CapsuleGeometry(0.021, strapLength, 4, 8), footLeatherMid, [strapX, 0.025, 0], [
+      addFootMesh(new THREE.CapsuleGeometry(strapRadius, strapLength, 4, 8), footLeatherMid, [strapX, 0.012, 0], [
         Math.PI / 2,
         0,
         footSide * 0.035,
@@ -5401,13 +5757,6 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
     torso.add(clothStrip);
     clothPieces.push(clothStrip);
   }
-
-  const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 1.4, 2, 12), cloth);
-  cape.position.set(0, 2.2, -0.44);
-  cape.rotation.x = 0.08;
-  tagAnimatedCloth(cape, { phase: side > 0 ? 1.2 : 0.5, amplitude: 0.04 });
-  torso.add(cape);
-  clothPieces.push(cape);
 
   const arenaMarker = new THREE.Mesh(
     new THREE.RingGeometry(1.05, 1.36, 40),
@@ -5483,6 +5832,290 @@ function collectNamedNodes(root, prefix) {
     }
   });
   return results;
+}
+
+function createHorsehairTexture(accentColor, variant = 0, mode = "arc") {
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = 256;
+  canvasEl.height = 256;
+  const context = canvasEl.getContext("2d");
+  const color = new THREE.Color(accentColor);
+  const r = Math.round(color.r * 255);
+  const g = Math.round(color.g * 255);
+  const b = Math.round(color.b * 255);
+  const rand = (index, salt = 0) => {
+    const value = Math.sin((index + 1) * 91.17 + (variant + 3) * 37.41 + salt * 19.73) * 43758.5453;
+    return value - Math.floor(value);
+  };
+  const strandStroke = (rootX, rootY, midX, midY, tipX, tipY, alpha, width, shade) => {
+    const gradient = context.createLinearGradient(rootX, rootY, tipX, tipY);
+    gradient.addColorStop(0, `rgba(${Math.round(r * shade * 0.8)}, ${Math.round(g * shade * 0.8)}, ${Math.round(b * shade * 0.8)}, ${alpha})`);
+    gradient.addColorStop(0.45, `rgba(${Math.round(r * shade)}, ${Math.round(g * shade)}, ${Math.round(b * shade)}, ${alpha})`);
+    gradient.addColorStop(1, `rgba(${Math.round(r * shade)}, ${Math.round(g * shade)}, ${Math.round(b * shade)}, ${alpha * 0.5})`);
+    context.strokeStyle = gradient;
+    // Two passes fake a taper: thick root-to-mid stroke under a thin full-length one.
+    context.lineWidth = width;
+    context.beginPath();
+    context.moveTo(rootX, rootY);
+    context.quadraticCurveTo(midX, midY, (midX + tipX) * 0.5, (midY + tipY) * 0.5);
+    context.stroke();
+    context.lineWidth = Math.max(0.4, width * 0.55);
+    context.beginPath();
+    context.moveTo(rootX, rootY);
+    context.quadraticCurveTo(midX, midY, tipX, tipY);
+    context.stroke();
+  };
+
+  context.clearRect(0, 0, 256, 256);
+  context.lineCap = "round";
+  context.lineJoin = "round";
+
+  // NOTE: these textures render vertically flipped (flipY:false on panels and
+  // sprites), so canvas-down is render-up. Roots drawn at the canvas TOP sit at
+  // the visual BOTTOM of the plume, and vice versa.
+
+  // Soft core mass so gaps between strands don't punch through to the sky.
+  context.filter = "blur(10px)";
+  for (let index = 0; index < 14; index += 1) {
+    const x = 96 + rand(index, 1) * 64;
+    const y = mode === "drape" ? 128 + rand(index, 2) * 64 : 88 + rand(index, 2) * 60;
+    const radiusX = 18 + rand(index, 3) * 22;
+    const radiusY = 24 + rand(index, 4) * 26;
+    const gradient = context.createRadialGradient(x, y, 2, x, y, Math.max(radiusX, radiusY));
+    gradient.addColorStop(0, `rgba(${Math.round(r * 0.72)}, ${Math.round(g * 0.72)}, ${Math.round(b * 0.72)}, ${0.14 + rand(index, 5) * 0.1})`);
+    gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    context.fillStyle = gradient;
+    context.beginPath();
+    context.ellipse(x, y, radiusX, radiusY, rand(index, 6) * Math.PI * 0.2, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.filter = "none";
+
+  if (mode === "drape") {
+    // Hanging side locks: roots at the canvas bottom (renders at the sprite
+    // top, against the comb), strands fall render-down bowing slightly outward.
+    for (let index = 0; index < 150; index += 1) {
+      const rootX = 84 + rand(index, 7) * 88;
+      const rootY = 210 - rand(index, 8) * 14;
+      const drop = 96 + rand(index, 9) * 74;
+      const bow = (rootX - 128) * (0.3 + rand(index, 10) * 0.2) + (rand(index, 24) - 0.5) * 14;
+      const tipX = rootX + bow;
+      const tipY = rootY - drop;
+      const midX = rootX + bow * 0.22;
+      const midY = rootY - drop * (0.5 + rand(index, 12) * 0.12);
+      strandStroke(rootX, rootY, midX, midY, tipX, tipY, 0.3 + rand(index, 13) * 0.4, 0.7 + rand(index, 14) * 1.0, 0.62 + rand(index, 15) * 0.55);
+    }
+  } else {
+    // Fountain arc: strands rise from a tight root band (canvas top = render
+    // bottom), then the tips hook back canvas-up (= render-down droop). Strands
+    // rooted off-center bend further and droop lower, center ones stay taller.
+    // Undercoat first: short thick strands packing the body of the plume.
+    const sweep = (rand(0, 40) - 0.5) * 18;
+    for (let index = 0; index < 190; index += 1) {
+      const rootX = 84 + rand(index, 27) * 88;
+      const rootY = 58 + rand(index, 28) * 14;
+      const lean = (rootX - 128) / 46;
+      const rise = 56 + rand(index, 29) * 44;
+      const bend = lean * (10 + rand(index, 30) * 10) + sweep * 0.6;
+      strandStroke(rootX, rootY, rootX + bend * 0.3, rootY + rise, rootX + bend, rootY + rise - 6 - rand(index, 31) * 10, 0.4 + rand(index, 32) * 0.35, 1.4 + rand(index, 33) * 1.1, 0.5 + rand(index, 34) * 0.5);
+    }
+    for (let index = 0; index < 400; index += 1) {
+      const rootX = 82 + rand(index, 7) * 92;
+      const rootY = 56 + rand(index, 8) * 12;
+      const lean = (rootX - 128) / 46;
+      const rise = (78 + rand(index, 9) * 24) * (1 - Math.abs(lean) * 0.14);
+      const bend = lean * (13 + rand(index, 10) * 13) + sweep + (rand(index, 24) - 0.5) * 12;
+      const droop = (8 + rand(index, 25) * 16) * (0.4 + Math.abs(lean) * 0.7);
+      const apexY = rootY + rise;
+      const midX = rootX + bend * 0.25;
+      const tipX = rootX + bend;
+      const tipY = apexY - droop;
+      strandStroke(rootX, rootY, midX, apexY, tipX, tipY, 0.32 + rand(index, 13) * 0.42, 0.9 + rand(index, 14) * 1.1, 0.68 + rand(index, 15) * 0.6);
+    }
+
+    // A few stray hairs fighting gravity so the silhouette isn't a solid comb.
+    for (let index = 0; index < 12; index += 1) {
+      const sideSign = rand(index, 16) > 0.5 ? -1 : 1;
+      const baseX = 128 + sideSign * (10 + rand(index, 17) * 44);
+      const baseY = 58 + rand(index, 18) * 14;
+      const tipX = baseX + sideSign * (26 + rand(index, 19) * 30);
+      const tipY = baseY + 96 + rand(index, 20) * 52;
+      context.strokeStyle = `rgba(${r}, ${g}, ${b}, ${0.12 + rand(index, 21) * 0.14})`;
+      context.lineWidth = 0.4 + rand(index, 22) * 0.35;
+      context.beginPath();
+      context.moveTo(baseX, baseY);
+      context.quadraticCurveTo(baseX + sideSign * rand(index, 23) * 20, (baseY + tipY) * 0.55, tipX, tipY);
+      context.stroke();
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvasEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.flipY = false;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function attachSoftHorsehairPlume(root, accentColor) {
+  const crest = namedNode(root, "crest");
+  if (!crest || crest.userData.softHorsehairAttached) {
+    return;
+  }
+  crest.userData.softHorsehairAttached = true;
+
+  for (const hardPlume of [
+    ...collectNamedNodes(root, "crestPlume"),
+    ...collectNamedNodes(root, "crestPlumeDenseBase"),
+    ...collectNamedNodes(root, "crestPlumeWispyTip"),
+  ]) {
+    hardPlume.visible = false;
+  }
+
+  // The GLTF's tall metal comb was sized for the old oversized plume; the
+  // shorter hair can't hide it, so keep only the low crestHolderBase mount.
+  for (const combPart of [
+    namedNode(root, "crestHolderVerticalComb"),
+    namedNode(root, "crestCombTopRail"),
+    ...collectNamedNodes(root, "crestCombSlat"),
+  ]) {
+    if (combPart) {
+      combPart.visible = false;
+    }
+  }
+  const holderBase = namedNode(root, "crestHolderBase");
+  if (holderBase) {
+    holderBase.scale.z = 0.68;
+    holderBase.position.y -= 0.03;
+  }
+
+  const group = new THREE.Group();
+  group.name = "softHorsehairPlume";
+  group.position.set(0, 0.05, -0.02);
+  crest.add(group);
+
+  const makeMaterial = (variant, opacity = 0.96, mode = "arc") =>
+    new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: createHorsehairTexture(accentColor, variant, mode),
+      transparent: true,
+      opacity,
+      alphaTest: 0.025,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.DoubleSide,
+      fog: true,
+      toneMapped: false,
+    });
+
+  for (let index = 0; index < 7; index += 1) {
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.42, 1, 1), makeMaterial(index, 0.6));
+    const sideOffset = (index - 3) * 0.016;
+    panel.name = `softHorsehairPanel_${index}`;
+    panel.position.set(sideOffset, 0.07 + (index % 2) * 0.01, 0.004 * (index - 3));
+    panel.rotation.set(0.3 + (index % 3) * 0.05, Math.PI / 2 + (index - 3) * 0.08, (index - 3) * 0.05);
+    panel.scale.set(1 + (index % 2) * 0.05, 0.94 + (index % 3) * 0.04, 1);
+    panel.renderOrder = 38;
+    group.add(panel);
+  }
+
+  for (let index = 0; index < 18; index += 1) {
+    const t = index / 17;
+    const arc = Math.sin(t * Math.PI);
+    const sideSign = index % 2 === 0 ? -1 : 1;
+    const puff = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        color: 0xffffff,
+        map: createHorsehairTexture(accentColor, 60 + index),
+        transparent: true,
+        opacity: 0.26 + arc * 0.16,
+        alphaTest: 0.02,
+        depthWrite: false,
+        depthTest: true,
+        fog: true,
+        toneMapped: false,
+      }),
+    );
+    puff.name = `softHorsehairPuff_${index}`;
+    puff.position.set(
+      sideSign * (0.03 + arc * 0.09 + ((index * 13) % 7) * 0.007),
+      0.04 + arc * 0.04 + ((index * 17) % 9) * 0.004,
+      -0.42 + t * 0.84 + (((index * 19) % 11) - 5) * 0.01,
+    );
+    puff.scale.set(0.18 + arc * 0.1, 0.2 + arc * 0.1, 1);
+    puff.renderOrder = 41;
+    group.add(puff);
+  }
+
+  for (let index = 0; index < 24; index += 1) {
+    const t = index / 23;
+    const sideSign = index % 2 === 0 ? -1 : 1;
+    const lock = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        color: 0xffffff,
+        map: createHorsehairTexture(accentColor, 110 + index, "drape"),
+        transparent: true,
+        opacity: 0.86,
+        alphaTest: 0.02,
+        depthWrite: false,
+        depthTest: true,
+        fog: true,
+        toneMapped: false,
+      }),
+    );
+    lock.name = `softHorsehairGravityLock_${index}`;
+    // Drape sprites hang off the sides: center them low so their tops meet the
+    // arc mass and the strands fall along the helmet dome.
+    lock.position.set(
+      sideSign * (0.09 + Math.sin(t * Math.PI) * 0.05),
+      -0.02 + Math.sin(t * Math.PI) * 0.05,
+      -0.38 + t * 0.76 + (((index * 23) % 9) - 4) * 0.012,
+    );
+    lock.scale.set(0.2 + Math.sin(t * Math.PI) * 0.08, 0.36 + Math.sin(t * Math.PI) * 0.1, 1);
+    lock.renderOrder = 43;
+    group.add(lock);
+  }
+
+  for (let index = 0; index < 14; index += 1) {
+    const t = index / 13;
+    const arc = Math.sin(t * Math.PI);
+    const curtain = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        color: 0xffffff,
+        map: createHorsehairTexture(accentColor, 150 + index, "drape"),
+        transparent: true,
+        opacity: 0.64,
+        alphaTest: 0.02,
+        depthWrite: false,
+        depthTest: true,
+        fog: true,
+        toneMapped: false,
+      }),
+    );
+    curtain.name = `softHorsehairGravityCurtain_${index}`;
+    curtain.position.set(
+      (((index * 17) % 9) - 4) * 0.01,
+      -0.05 + arc * 0.05,
+      -0.44 + t * 0.88,
+    );
+    curtain.scale.set(0.16 + arc * 0.07, 0.34 + arc * 0.08, 1);
+    curtain.renderOrder = 44;
+    group.add(curtain);
+  }
+
+  for (let index = 0; index < 18; index += 1) {
+    const t = index / 17;
+    const arc = Math.sin(t * Math.PI);
+    const offset = ((index * 11) % 9 - 4) * 0.012;
+    const tuft = new THREE.Mesh(new THREE.PlaneGeometry(0.3 + arc * 0.08, 0.34 + arc * 0.1, 1, 1), makeMaterial(20 + index, 0.58));
+    tuft.name = `softHorsehairTuft_${index}`;
+    tuft.position.set(offset, 0.04 + arc * 0.04 + ((index * 7) % 5) * 0.004, -0.4 + t * 0.8);
+    tuft.rotation.set(0.34 + (t - 0.5) * 0.28, (index % 2 === 0 ? -1 : 1) * (0.24 + arc * 0.18), ((index * 5) % 7 - 3) * 0.07);
+    tuft.scale.set(0.9 + arc * 0.2, 1 + arc * 0.12, 1);
+    tuft.renderOrder = 39;
+    group.add(tuft);
+  }
 }
 
 function configureLoadedMesh(mesh) {
@@ -5682,11 +6315,12 @@ function clampShieldArmPose(node) {
     return;
   }
 
-  node.rotation.x = clamp(node.rotation.x, -0.3, 0.8);
-  node.rotation.y = clamp(node.rotation.y, 0.02, 1.3);
+  node.rotation.x = clamp(node.rotation.x, -0.3, 0.6);
+  node.rotation.y = clamp(node.rotation.y, 0.02, 1.05);
   // cap the cross-body sweep so the shield can never be carried past the
-  // chest midline into the torso
-  node.rotation.z = clamp(node.rotation.z, -1.0, 0.28);
+  // chest midline into the torso (block drives max the z channel, and 0.28
+  // still pressed the rim into the pecs — measured on the held-block pose)
+  node.rotation.z = clamp(node.rotation.z, -1.0, 0.12);
 }
 
 function clampShieldElbowPose(node) {
@@ -5695,8 +6329,9 @@ function clampShieldElbowPose(node) {
   }
 
   // The shield is strapped to this forearm. Deep flexion pulls the shield
-  // through the chest, so keep the elbow in a braced outside-forearm cone.
-  node.rotation.x = clamp(node.rotation.x, -1.28, -0.18);
+  // through the chest, so keep the elbow in a braced outside-forearm cone
+  // (-1.28 was the measured penetration corner in held blocks).
+  node.rotation.x = clamp(node.rotation.x, -1.08, -0.18);
   node.rotation.y = clamp(node.rotation.y, -0.08, 0.18);
   node.rotation.z = clamp(node.rotation.z, -0.16, 0.16);
 }
@@ -5722,14 +6357,28 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
     }
 
     configureLoadedMesh(child);
+    if (/^step_\d+$/.test(child.name ?? "")) {
+      child.visible = false;
+      return;
+    }
 
     const material = Array.isArray(child.material) ? child.material[0] : child.material;
     if (!material) {
       return;
     }
 
-    const isShieldMesh =
-      child.name.toLowerCase().includes("shield") || child.parent?.name?.toLowerCase().includes("shield");
+    const childName = child.name.toLowerCase();
+    const parentName = child.parent?.name?.toLowerCase() ?? "";
+    const isHelmetOrCrestMesh =
+      childName.includes("helm") ||
+      childName.includes("helmet") ||
+      childName.includes("cheek") ||
+      childName.includes("eye") ||
+      childName.includes("chin") ||
+      childName.includes("crest") ||
+      parentName.includes("helmet") ||
+      parentName.includes("crest");
+    const isShieldMesh = childName.includes("shield") || parentName.includes("shield");
 
     if (child.name.includes("Greave")) {
       // Bronze ocrea (shin guard) instead of the generic mirror-chrome armor
@@ -5744,24 +6393,24 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       material.envMapIntensity = 0.8;
       material.needsUpdate = true;
     } else if (material.name.includes("mat_muscle_shadow")) {
-      material.color.setHex(side > 0 ? 0x704129 : 0x5f3423);
+      material.color.setHex(side > 0 ? 0x9a6046 : 0x875039);
       if ("roughness" in material) {
         material.roughness = 0.82;
       }
       material.needsUpdate = true;
     } else if (material.name.includes("mat_skin")) {
       // Sun-tanned, oiled skin: mottled tone, sweat-sheen roughness breakup.
-      material.color.setHex(side > 0 ? 0xcf9468 : 0xb9805a);
+      material.color.setHex(side > 0 ? 0xc28a67 : 0xad7658);
       material.map = proceduralTextures.skin ?? null;
       material.bumpMap = proceduralTextures.skinBump ?? null;
-      material.bumpScale = 0.04;
+      material.bumpScale = 0.028;
       material.roughnessMap = proceduralTextures.skinRough ?? null;
       if ("roughness" in material) {
-        material.roughness = 0.58;
+        material.roughness = 0.64;
       }
       if ("clearcoat" in material) {
-        material.clearcoat = 0.26;
-        material.clearcoatRoughness = 0.44;
+        material.clearcoat = 0.12;
+        material.clearcoatRoughness = 0.6;
       }
       material.needsUpdate = true;
     } else if (material.name.includes("mat_leather")) {
@@ -5773,6 +6422,28 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       }
       material.envMapIntensity = 0.38;
       material.needsUpdate = true;
+    } else if (material.name.includes("mat_plume_fiber")) {
+      const indexMatch = child.name.match(/_(\d+)$/);
+      const fiberIndex = indexMatch ? Number.parseInt(indexMatch[1], 10) : 0;
+      const fiberTone = ((fiberIndex * 37) % 19) / 18;
+      material.color.setHex(accentColor);
+      material.color.offsetHSL(fiberTone * 0.018 - 0.012, fiberTone * 0.1 - 0.04, fiberTone * 0.12 - 0.08);
+      material.map = null;
+      material.bumpMap = proceduralTextures.skinBump ?? null;
+      material.bumpScale = 0.16;
+      material.roughnessMap = proceduralTextures.skinRough ?? null;
+      if ("roughness" in material) {
+        material.roughness = 1;
+      }
+      if ("metalness" in material) {
+        material.metalness = 0;
+      }
+      if (material.emissive) {
+        material.emissive.setHex(accentColor);
+        material.emissiveIntensity = 0.02;
+      }
+      material.envMapIntensity = 0.02;
+      material.needsUpdate = true;
     } else if (material.name.includes("mat_cloth")) {
       const referenceCloth = side > 0 ? 0x8d241f : 0x151411;
       material.color.setHex(referenceCloth);
@@ -5783,14 +6454,11 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
         material.needsUpdate = true;
       }
     } else if (material.name.includes("mat_armor")) {
-      const isHelmetMesh =
-        child.name.toLowerCase().includes("helm") ||
-        child.name.toLowerCase().includes("cheek") ||
-        child.parent?.name?.toLowerCase().includes("helmet");
+      const isHelmetMesh = isHelmetOrCrestMesh;
       const isArmOrShoulderArmor =
-        child.name.toLowerCase().includes("bracer") ||
-        child.name.toLowerCase().includes("pauldron") ||
-        child.name.toLowerCase().includes("manica");
+        childName.includes("bracer") ||
+        childName.includes("pauldron") ||
+        childName.includes("manica");
       material.color.setHex(isHelmetMesh ? 0xc4c3bd : isArmOrShoulderArmor ? 0x8d8272 : 0x9d9484);
       if (material.emissive) {
         material.emissive.setHex(isHelmetMesh ? 0x1c2022 : 0x26231f);
@@ -5809,28 +6477,28 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       material.normalMap = proceduralTextures.armorNormal;
       material.normalScale = new THREE.Vector2(isHelmetMesh ? 0.42 : 0.58, isHelmetMesh ? 0.42 : 0.58);
       material.roughnessMap = proceduralTextures.armorRough;
-      material.envMapIntensity = isHelmetMesh ? 0.28 : 0.62;
+      material.envMapIntensity = isHelmetMesh ? 0.42 : 0.62;
       material.needsUpdate = true;
     } else if (material.name.includes("mat_dark_metal")) {
-      material.color.setHex(isShieldMesh ? (side > 0 ? 0xcab48a : 0x99b5cb) : side > 0 ? 0xdedbd0 : 0xc9d7e2);
+      material.color.setHex(isHelmetOrCrestMesh ? 0xcfd2d6 : isShieldMesh ? (side > 0 ? 0xcab48a : 0x99b5cb) : side > 0 ? 0xdedbd0 : 0xc9d7e2);
       if (material.emissive) {
-        material.emissive.setHex(isShieldMesh ? (side > 0 ? 0x4a3824 : 0x2d3f4d) : side > 0 ? 0x403c34 : 0x303a42);
-        material.emissiveIntensity = isShieldMesh ? 0.05 : 0.07;
+        material.emissive.setHex(isHelmetOrCrestMesh ? 0x30353a : isShieldMesh ? (side > 0 ? 0x4a3824 : 0x2d3f4d) : side > 0 ? 0x403c34 : 0x303a42);
+        material.emissiveIntensity = isHelmetOrCrestMesh ? 0.035 : isShieldMesh ? 0.05 : 0.07;
       }
       if ("metalness" in material) {
-        material.metalness = 0.86;
+        material.metalness = isHelmetOrCrestMesh ? 0.88 : 0.86;
       }
       if ("roughness" in material) {
-        material.roughness = 0.46;
+        material.roughness = isHelmetOrCrestMesh ? 0.4 : 0.46;
       }
       if ("clearcoat" in material) {
-        material.clearcoat = 0.06;
+        material.clearcoat = isHelmetOrCrestMesh ? 0.08 : 0.06;
       }
-      material.map = null;
+      material.map = isHelmetOrCrestMesh ? proceduralTextures.armor : null;
       material.normalMap = proceduralTextures.metalNormal;
-      material.normalScale = new THREE.Vector2(0.38, 0.38);
+      material.normalScale = new THREE.Vector2(isHelmetOrCrestMesh ? 0.42 : 0.38, isHelmetOrCrestMesh ? 0.42 : 0.38);
       material.roughnessMap = proceduralTextures.metalRough;
-      material.envMapIntensity = 0.58;
+      material.envMapIntensity = isHelmetOrCrestMesh ? 0.68 : 0.58;
       material.needsUpdate = true;
       // shield faces are open lathe/cylinder surfaces; the camera mostly sees
       // their backs on the near fighter, so culling makes the parmula an empty ring
@@ -5848,21 +6516,25 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
         material.needsUpdate = true;
       }
     } else if (material.name.includes("mat_bronze")) {
-      material.color.offsetHSL(0, 0, side > 0 ? -0.02 : 0.01);
+      if (isHelmetOrCrestMesh) {
+        material.color.setHex(0xb9b9b5);
+      } else {
+        material.color.offsetHSL(0, 0, side > 0 ? -0.02 : 0.01);
+      }
       material.map = sceneAssets.textures.metal ?? proceduralTextures.metal;
       material.normalMap = proceduralTextures.metalNormal;
-      material.normalScale = new THREE.Vector2(0.32, 0.32);
+      material.normalScale = new THREE.Vector2(isHelmetOrCrestMesh ? 0.38 : 0.32, isHelmetOrCrestMesh ? 0.38 : 0.32);
       material.roughnessMap = proceduralTextures.metalRough;
       if ("metalness" in material) {
-        material.metalness = 0.72;
+        material.metalness = isHelmetOrCrestMesh ? 0.82 : 0.72;
       }
       if ("roughness" in material) {
-        material.roughness = 0.5;
+        material.roughness = isHelmetOrCrestMesh ? 0.42 : 0.5;
       }
       if ("clearcoat" in material) {
-        material.clearcoat = 0.06;
+        material.clearcoat = isHelmetOrCrestMesh ? 0.08 : 0.06;
       }
-      material.envMapIntensity = 0.58;
+      material.envMapIntensity = isHelmetOrCrestMesh ? 0.68 : 0.58;
       material.needsUpdate = true;
     }
 
@@ -5870,10 +6542,12 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
     // cloned material, so darken and matte the feet and shins per-mesh.
     if (
       !child.name.includes("Greave") &&
-      ["SandalSole", "BareFoot", "ForefootPad", "Toe_", "Ankle", "Calf", "Strap_"].some((part) => child.name.includes(part))
+      ["Sandal", "BareFoot", "ForefootPad", "ToeShelf", "BigToePad", "ToeCut", "Ankle", "Calf", "Strap_"].some((part) =>
+        child.name.includes(part),
+      )
     ) {
       const isLeatherFootPart =
-        child.name.includes("SandalSole") || child.name.includes("Strap_") || child.name.includes("AnkleWrap") || child.name.includes("AnkleKnot");
+        child.name.includes("Sandal") || child.name.includes("Strap_") || child.name.includes("AnkleWrap") || child.name.includes("AnkleKnot");
       // Dust leather heavily, but keep exposed skin warm and readable so the
       // lower silhouette does not collapse into one hoof-like brown block.
       material.color.offsetHSL(isLeatherFootPart ? 0.01 : 0.002, isLeatherFootPart ? -0.07 : -0.01, isLeatherFootPart ? -0.16 : 0.01);
@@ -5893,6 +6567,7 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
 
   const poseRoot = template.clone(true);
   applyFighterVariant(poseRoot, { accentColor, armorColor, shieldType, side });
+  attachSoftHorsehairPlume(poseRoot, accentColor);
   const poseBounds = new THREE.Box3().setFromObject(poseRoot);
   if (Number.isFinite(poseBounds.min.y)) {
     poseRoot.position.y -= poseBounds.min.y;
@@ -5924,16 +6599,14 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   const clothPieces = [
     ...collectNamedNodes(poseRoot, "pteruges_"),
     ...collectNamedNodes(poseRoot, "clothStrip"),
-    ...collectNamedNodes(poseRoot, "backCape"),
   ];
 
   clothPieces.forEach((mesh, index) => {
     const isSkirt = mesh.name.startsWith("pteruges_");
-    const isCape = mesh.name === "backCape";
     const stripIndex = Number.parseInt(mesh.name.split("_").at(-1), 10);
     tagAnimatedCloth(mesh, {
       phase: Number.isFinite(stripIndex) ? stripIndex * 0.42 : index * 0.28,
-      amplitude: isSkirt ? 0.018 : isCape ? 0.025 : 0.02,
+      amplitude: isSkirt ? 0.018 : 0.02,
     });
     if (isSkirt) {
       mesh.userData.isSkirtCloth = true;
@@ -6089,6 +6762,14 @@ function buildImperialBoxFromAsset() {
 
   const group = template.clone(true);
   group.position.set(0, 2.15, -12.15);
+  const hiddenWallFacingBoxNodes = new Set([
+    "base",
+    "royalBalconyFront",
+    "royalBalconyGoldLip",
+    "royalBalconyBaseLip",
+    "loggiaShade",
+    "mainGate",
+  ]);
   // dedicated fine-repeat stone for the box so large faces don't stretch
   // texture features into blob shapes
   let boxStone = null;
@@ -6102,6 +6783,11 @@ function buildImperialBoxFromAsset() {
       return;
     }
     configureLoadedMesh(child);
+    const nodeName = child.name ?? "";
+    if (/^step_\d+$/.test(nodeName) || hiddenWallFacingBoxNodes.has(nodeName)) {
+      child.visible = false;
+      return;
+    }
     if (child.material?.name?.includes("mat_stone") && boxStone) {
       child.material.map = boxStone;
       child.material.normalMap = sceneAssets.textures.stoneNormal ?? null;
@@ -6137,10 +6823,18 @@ function buildImperialBoxFromAsset() {
   });
 
   const recessBackPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.8, 3.2),
-    new THREE.MeshBasicMaterial({ color: 0x160d08 }),
+    new THREE.PlaneGeometry(5.65, 2.95),
+    new THREE.MeshStandardMaterial({
+      color: 0x21100d,
+      roughness: 0.96,
+      metalness: 0,
+      emissive: new THREE.Color(0x170706),
+      emissiveIntensity: 0.35,
+    }),
   );
-  recessBackPlane.position.set(0, 5.35, -1.75);
+  recessBackPlane.name = "imperialRecess";
+  recessBackPlane.position.set(0, 6.18, -1.16);
+  recessBackPlane.receiveShadow = true;
   group.add(recessBackPlane);
 
   const interiorGlowTex = createRadialTexture({
@@ -6161,7 +6855,7 @@ function buildImperialBoxFromAsset() {
       fog: false,
     }),
   );
-  interiorGlow.position.set(0, 5.35, -0.5);
+  interiorGlow.position.set(0, 5.95, -1.1);
   group.add(interiorGlow);
 
   const goldAccentMat = new THREE.MeshStandardMaterial({
@@ -6171,10 +6865,147 @@ function buildImperialBoxFromAsset() {
     emissive: new THREE.Color(0x6a4a14),
     emissiveIntensity: 0.45,
   });
+
+  const imperialStoneMat = namedNode(group, "loggiaPierLeft")?.material ??
+    new THREE.MeshStandardMaterial({ color: 0xc4b79f, roughness: 0.9, metalness: 0.02 });
+
+  // Pull the emperor and throne forward as a single readable focal group. The
+  // source asset is intentionally detailed, but its original scale disappeared
+  // at the gameplay camera distance.
+  const royalFocus = new THREE.Group();
+  royalFocus.name = "royalFocus";
+  royalFocus.position.set(0, 5.82, 0.42);
+  royalFocus.scale.setScalar(1.2);
+  const royalFocusNames = [
+    "throneDais",
+    "throneSeat",
+    "throneBack",
+    "throneCrest",
+    "throneArmLeft",
+    "throneArmRight",
+    "emperorLap",
+    "emperorTorso",
+    "emperorSash",
+    "emperorArmLeft",
+    "emperorArmRight",
+    "emperorHead",
+    "emperorLaurel",
+  ];
+  for (const nodeName of royalFocusNames) {
+    const node = namedNode(group, nodeName);
+    if (!node) {
+      continue;
+    }
+    node.parent?.remove(node);
+    node.position.sub(royalFocus.position);
+    royalFocus.add(node);
+  }
+  group.add(royalFocus);
+
+  // A shallow upper platform and balustrade make this read as an imperial
+  // loggia without bringing stairs or gates back onto the arena-facing wall.
+  const loggiaFloor = new THREE.Mesh(new THREE.BoxGeometry(8.65, 0.24, 2.55), imperialStoneMat);
+  loggiaFloor.name = "loggiaFloor";
+  loggiaFloor.position.set(0, 4.67, 0.75);
+  loggiaFloor.castShadow = true;
+  loggiaFloor.receiveShadow = true;
+  group.add(loggiaFloor);
+
+  const frontRail = new THREE.Mesh(new THREE.BoxGeometry(8.55, 0.14, 0.18), goldAccentMat);
+  frontRail.name = "imperialFrontRail";
+  frontRail.position.set(0, 5.34, 2.06);
+  frontRail.castShadow = true;
+  group.add(frontRail);
+  for (const x of [-3.55, -2.75, -1.95, 1.95, 2.75, 3.55]) {
+    const baluster = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 0.58, 10), goldAccentMat);
+    baluster.position.set(x, 5.02, 2.06);
+    baluster.castShadow = true;
+    group.add(baluster);
+  }
+
   for (const side of [-1, 1]) {
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.6, 0.08), goldAccentMat);
-    strip.position.set(side * 4.25, 5.2, 0.03);
-    group.add(strip);
+    const innerColumn = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 2.7, 18), goldAccentMat);
+    innerColumn.name = `imperialInnerColumn_${side > 0 ? "r" : "l"}`;
+    innerColumn.position.set(side * 2.25, 6.25, 1.18);
+    innerColumn.castShadow = true;
+    group.add(innerColumn);
+
+    const columnBase = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.29, 0.14, 16), goldAccentMat);
+    columnBase.position.set(side * 2.25, 4.88, 1.18);
+    group.add(columnBase);
+
+    const columnCapital = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.48), goldAccentMat);
+    columnCapital.position.set(side * 2.25, 7.62, 1.18);
+    columnCapital.castShadow = true;
+    group.add(columnCapital);
+  }
+
+  const entablature = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.18, 0.52), goldAccentMat);
+  entablature.name = "imperialEntablature";
+  entablature.position.set(0, 7.72, 1.18);
+  entablature.castShadow = true;
+  group.add(entablature);
+
+  // Keep the canopy projection shallow. The previous tall front panel hid the
+  // emperor and made the atrium read as one large red rectangle.
+  const roofSourceMaterial = namedNode(group, "canopyRoof")?.material;
+  const canopyJutRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(9.55, 0.24, 1.8),
+    roofSourceMaterial ??
+      new THREE.MeshStandardMaterial({ color: 0x6e211a, roughness: 0.88, metalness: 0.02 }),
+  );
+  canopyJutRoof.name = "canopyJutRoof";
+  canopyJutRoof.position.set(0, 7.87, 3.08);
+  canopyJutRoof.castShadow = true;
+  canopyJutRoof.receiveShadow = true;
+  group.add(canopyJutRoof);
+
+  const jutDrape = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.45, 0.58, 18, 3),
+    new THREE.MeshStandardMaterial({
+      color: 0x9c3b32,
+      roughness: 0.92,
+      metalness: 0.01,
+      side: THREE.DoubleSide,
+      emissive: new THREE.Color(0x2a0806),
+      emissiveIntensity: 0.35,
+    }),
+  );
+  jutDrape.name = "canopyJutDrape";
+  jutDrape.position.set(0, 7.43, 3.98);
+  jutDrape.castShadow = true;
+  jutDrape.receiveShadow = true;
+  group.add(jutDrape);
+  tagAnimatedCloth(jutDrape, { phase: 0.15, amplitude: 0.035 });
+
+  for (const side of [-1, 1]) {
+    const gatheredCurtain = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.72, 2.65, 8, 16),
+      jutDrape.material,
+    );
+    gatheredCurtain.name = `imperialGatheredCurtain_${side > 0 ? "r" : "l"}`;
+    gatheredCurtain.position.set(side * 3.98, 6.18, 3.99);
+    gatheredCurtain.rotation.z = side * -0.055;
+    gatheredCurtain.castShadow = true;
+    group.add(gatheredCurtain);
+    tagAnimatedCloth(gatheredCurtain, { phase: side > 0 ? 0.44 : 0.83, amplitude: 0.045 });
+
+    const curtainTie = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 8, 14), goldAccentMat);
+    curtainTie.position.set(side * 3.98, 6.1, 4.02);
+    curtainTie.rotation.y = Math.PI / 2;
+    group.add(curtainTie);
+  }
+
+  for (const side of [-1, 1]) {
+    const jutPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 4.35, 10), goldAccentMat);
+    jutPost.name = `canopyJutPost_${side > 0 ? "r" : "l"}`;
+    jutPost.position.set(side * 4.5, 5.57, 3.7);
+    jutPost.castShadow = true;
+    group.add(jutPost);
+    const jutFinial = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), goldAccentMat);
+    jutFinial.name = `canopyJutFinial_${side > 0 ? "r" : "l"}`;
+    jutFinial.position.set(side * 4.5, 7.85, 3.7);
+    group.add(jutFinial);
   }
 
   const canopyFront = tagAnimatedCloth(namedNode(group, "canopyFront"), { phase: 0.7, amplitude: 0.1 });
@@ -6228,6 +7059,10 @@ function clearHeroGates(gates) {
 
 function buildHeroGates() {
   const gates = [];
+  // Side gates used to sit behind the guards and broke the plain-wall read.
+  // Keep the API stable for the animation loop, but add no gate meshes.
+  return gates;
+
   const template = sceneAssets.arenaGateTemplate?.scene;
   if (!template) {
     return gates;
@@ -6268,16 +7103,13 @@ function buildHeroGates() {
     fog: false,
   });
 
-  // Gate placement — angles chosen so all three fall outside the front clear
-  // lane (|angle − π/2|_wrapped > 0.59π).  Previous values 0.72π, −0.72π, π
-  // all had |delta| ≤ 0.5π and clustered on the negative-X side.
-  //   −0.2π → right-rear  x ≈ +15.2  z ≈ −8.0   |delta| = 0.7π ✓
-  //   −0.8π → left-rear   x ≈ −15.2  z ≈ −8.0   |delta| ≈ 0.8π ✓  (via atan2)
-  //   −0.5π → rear-center x =   0.0  z = −13.6   |delta| = π   ✓
+  // Gate placement follows the rear wall arc instead of the old side wrap:
+  // both portals sit behind the guard line, leaving the foreground sand open.
+  // The rear-center gate is intentionally omitted so the fighter-facing back
+  // wall stays a clean uninterrupted brick surface.
   const placements = [
-    { angle: -Math.PI * 0.2, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
-    { angle: -Math.PI * 0.8, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
-    { angle: -Math.PI * 0.5, radiusX: 18.2, radiusZ: 12.8, y: 2.36, scale: 1.08 },
+    { angle: -Math.PI * 0.27, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
+    { angle: -Math.PI * 0.73, radiusX: 18.8, radiusZ: 13.6, y: 2.42, scale: 0.96 },
   ];
 
   for (const placement of placements) {
@@ -8061,7 +8893,7 @@ const footShadows = terrain.footShadows;
 const arenaShell = buildArenaShell();
 buildArchRow({ count: 56, radiusX: 31.6, radiusZ: 23.7, y: 3.05, postHeight: 4.4, archWidth: 2.05, depth: 1.1 });
 buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
-const upperRearArcade = buildUpperRearArcade();
+buildArchRow({ count: 68, radiusX: 31.2, radiusZ: 23.2, y: 13.1, postHeight: 3.3, archWidth: 1.72, depth: 0.92 });
 let imperialBox = buildImperialBox();
 const sails = buildVelarium();
 const banners = buildBanners();
@@ -8965,14 +9797,14 @@ function updateCamera(dt) {
 
   const railX = clamp(midpointX * 0.18, -GAME.cameraRailMaxX, GAME.cameraRailMaxX);
   const desiredX = railX + microHandheldX + neutralOrbitX + koOrbit;
-  const desiredY = 8.2 + microHandheldY + neutralBreathY + maxJump * 0.16 - Math.max(0, 2.8 - spread) * 0.025 + koPush * 0.42 + mobileWeight * 0.52;
-  const desiredZ = 21.2 + spread * 0.16 + neutralBreathZ - cameraImpactWeight * 0.08 - hitPunch * 0.34 - koPush * 1.45 + mobileWeight * 8.5;
+  const desiredY = 6.65 + microHandheldY + neutralBreathY + maxJump * 0.16 - Math.max(0, 2.8 - spread) * 0.025 + koPush * 0.42 + mobileWeight * 0.52;
+  const desiredZ = 19.6 + spread * 0.14 + neutralBreathZ - cameraImpactWeight * 0.08 - hitPunch * 0.34 - koPush * 1.45 + mobileWeight * 8.5;
   const baseLookX = clamp(
     midpointX * 0.08 + (aggressor ? aggressor.facing * 0.18 : 0) + neutralLookX,
     -GAME.cameraLookMaxX,
     GAME.cameraLookMaxX,
   );
-  const baseLookY = 3.25 + maxJump * 0.12 + neutralBreathY * 0.35 + mobileWeight * 0.14;
+  const baseLookY = 3.35 + maxJump * 0.12 + neutralBreathY * 0.35 + mobileWeight * 0.14;
   const baseLookZ = -2.9 - Math.max(0, 2 - spread) * 0.08 - neutralBreathZ * 0.18;
   const impactLookBlend = clamp(cameraImpactWeight * 0.16, 0, 0.055);
   const desiredLookX = mix(baseLookX, matchState.impact.position.x, impactLookBlend);
@@ -8982,7 +9814,7 @@ function updateCamera(dt) {
   camera.position.x = damp(camera.position.x, desiredX, 0.08);
   camera.position.y = damp(camera.position.y, desiredY, 0.08);
   camera.position.z = damp(camera.position.z, desiredZ, 0.08);
-  camera.fov = damp(camera.fov, 42 - closeDuelWeight * 1.4 - hitPunch * 1.9 - koPush * 2.2 + mobileWeight * 10.5, 0.12);
+  camera.fov = damp(camera.fov, 39.5 - closeDuelWeight * 1.4 - hitPunch * 1.9 - koPush * 2.2 + mobileWeight * 10.5, 0.12);
   camera.updateProjectionMatrix();
 
   matchState.director.shakeTime = Math.max(0, matchState.director.shakeTime - dt);
