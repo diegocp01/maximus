@@ -112,10 +112,12 @@ function ensureDecisionFeedToggle() {
 }
 
 function readStoredDecisionFeedCollapsed() {
+  const compact = window.matchMedia("(max-width: 760px)").matches;
   try {
-    return window.localStorage?.getItem(DECISION_FEED_COLLAPSED_KEY) === "true";
+    const saved = window.localStorage?.getItem(DECISION_FEED_COLLAPSED_KEY);
+    return saved == null ? compact : saved === "true";
   } catch {
-    return false;
+    return compact;
   }
 }
 
@@ -249,7 +251,7 @@ function readOpeningActions(fighterId) {
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x7fb3dc);
-scene.fog = new THREE.Fog(0xa8a08e, 70, 280);
+scene.fog = new THREE.Fog(0xb2a597, 23, 62);
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
@@ -263,12 +265,12 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMappingExposure = 0.94;
 
 if (!IS_CONSTRAINED_DEVICE) {
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.34;
+  scene.environmentIntensity = 0.24;
   pmremGenerator.dispose();
 } else {
   // PMREM shader compilation is disproportionately expensive on phones and
@@ -1362,7 +1364,9 @@ function createProceduralTextureSet() {
         b = lerpChannel(b, 133, t * 0.38);
       }
     }
-    return [r, g, b];
+    // Retain grain in direct sun without adding a fragment pass.
+    const grain = (pebble - 0.5) * 32 + (height - 0.55) * 66 - damp * 14 - footDepression * 26;
+    return [r + grain, g + grain, b + grain];
   });
   // Reference-style story marks painted over the color map only (no relief):
   // broad rake/drag arcs, faded old footprints, and dried dark patches.
@@ -1529,9 +1533,9 @@ function createProceduralTextureSet() {
   const blockCanvas = fieldToCanvas(blockField, blockSize, (height, u, v) => {
     const tint = tileableFbm(u, v, 3, 2, 37);
     const streak = tileableFbm(u, v, 12, 3, 67);
-    let r = clamp(lerpChannel(186, 238, height) + tint * 5 - 2, 0, 255);
-    let g = clamp(lerpChannel(181, 234, height) + tint * 5 - 2, 0, 255);
-    let b = clamp(lerpChannel(166, 218, height) + tint * 7 - 3, 0, 255);
+    let r = clamp(lerpChannel(112, 245, height) + tint * 30 - 14, 0, 255);
+    let g = clamp(lerpChannel(98, 242, height) + tint * 27 - 12, 0, 255);
+    let b = clamp(lerpChannel(80, 225, height) + tint * 24 - 10, 0, 255);
     if (streak > 0.64) {
       const t = clamp((streak - 0.64) * 1.7, 0, 1) * 0.18;
       r = lerpChannel(r, 148, t);
@@ -1706,16 +1710,21 @@ const CinematicGradeShader = {
       vec2 centered = vUv - 0.5;
       float r2 = dot(centered, centered);
 
-      vec2 caOffset = centered * r2 * 0.0028;
-      vec3 color = vec3(
-        texture2D(tDiffuse, vUv + caOffset).r,
-        texture2D(tDiffuse, vUv).g,
-        texture2D(tDiffuse, vUv - caOffset).b
-      );
+      // The offscreen composer bypasses canvas MSAA. Smooth high-contrast
+      // silhouettes in the existing grade pass without blurring sand detail.
+      vec2 texel = 0.56 / vec2(textureSize(tDiffuse, 0));
+      vec3 color = texture2D(tDiffuse, vUv).rgb;
+      vec3 north = texture2D(tDiffuse, vUv + vec2(0., texel.y)).rgb;
+      vec3 south = texture2D(tDiffuse, vUv - vec2(0., texel.y)).rgb;
+      vec3 east = texture2D(tDiffuse, vUv + vec2(texel.x, 0.)).rgb;
+      vec3 west = texture2D(tDiffuse, vUv - vec2(texel.x, 0.)).rgb;
+      vec3 contrast = max(abs(north - south), abs(east - west));
+      float edge = smoothstep(0.08, 0.33, max(max(contrast.r, contrast.g), contrast.b));
+      color = mix(color, 0.25 * (north + south + east + west), edge * 0.72);
 
       color = mix(color, color * color * (3.0 - 2.0 * color), 0.12);
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      color = mix(vec3(luma), color, 1.08);
+      color = mix(vec3(luma), color, 0.94);
 
       // filmic split-tone: shadows drift cool, highlights stay sunlit without
       // pushing the whole scene into yellow.
@@ -1724,7 +1733,7 @@ const CinematicGradeShader = {
 
       float focus = 1.0 - smoothstep(0.04, 0.5, distance(vUv, vec2(0.5, 0.46)));
       color *= 1.0 + focus * 0.015;
-      color *= 1.0 - smoothstep(0.16, 0.86, r2) * 0.16;
+      color *= 1.0 - smoothstep(0.05, 0.52, r2) * 0.29;
 
       // gentle S-curve contrast
       color = clamp((color - 0.5) * 1.07 + 0.495, 0.0, 1.0);
@@ -2007,11 +2016,12 @@ function buildSky() {
   skyDome.renderOrder = -200;
   scene.add(skyDome);
 
-  const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x565247, 0.38);
+  const hemi = new THREE.HemisphereLight(0xc4dcff, 0xe5b083, IS_CONSTRAINED_DEVICE ? 1.04 : 0.52);
   scene.add(hemi);
 
-  const sunLight = new THREE.DirectionalLight(0xffbf82, 2.35);
-  sunLight.position.set(40, 14, 16);
+  const sunLight = new THREE.DirectionalLight(0xffd49e, 3.1);
+  sunLight.position.set(31, 25, 12);
+  sunLight.shadow.radius = 2;
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(sceneQuality.shadowMapSize, sceneQuality.shadowMapSize);
   sunLight.shadow.camera.near = 1;
@@ -2028,11 +2038,11 @@ function buildSky() {
   fill.position.set(0, 9.5, -3);
   scene.add(fill);
 
-  const rimLight = new THREE.DirectionalLight(0xc8dcff, 0.82);
-  rimLight.position.set(-24, 18, -32);
+  const rimLight = new THREE.DirectionalLight(0xffe5c7, 1.3);
+  rimLight.position.set(-17, 12, -35);
   scene.add(rimLight);
 
-  const bounceLight = new THREE.DirectionalLight(0xbcc7d4, 0.32);
+  const bounceLight = new THREE.DirectionalLight(0xffdfba, 0.26);
   bounceLight.position.set(-8, -6, 14);
   scene.add(bounceLight);
 
@@ -2044,7 +2054,7 @@ function buildTerrain() {
     color: 0x1e120a,
     map: softDiscTexture,
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.78,
     depthWrite: false,
     depthTest: true,
   });
@@ -2166,6 +2176,17 @@ function buildBirds() {
   return birds;
 }
 
+// Bake low frequency occlusion once. The detail maps still catch moving light.
+function shadeSurface(geometry, material, shade) {
+  const uv = geometry.attributes.uv;
+  const colors = new Float32Array(uv.count * 3);
+  for (let i = 0; i < uv.count; i += 1) {
+    colors.fill(shade(uv.getX(i), uv.getY(i)), i * 3, i * 3 + 3);
+  }
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  material.vertexColors = true;
+}
+
 function buildArenaShell() {
   const stoneMaterial = new THREE.MeshPhysicalMaterial({
     color: 0xdad3c2,
@@ -2187,10 +2208,10 @@ function buildArenaShell() {
     roughnessMap: proceduralTextures.bowlStoneRough,
   });
   const sandMaterial = new THREE.MeshStandardMaterial({
-    color: 0xfffbee,
+    color: 0xeddbc0,
     map: proceduralTextures.arenaSand,
     normalMap: proceduralTextures.arenaSandNormal,
-    normalScale: new THREE.Vector2(0.2, 0.2),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: proceduralTextures.arenaSandRough,
     roughness: 0.96,
     metalness: 0,
@@ -2217,6 +2238,12 @@ function buildArenaShell() {
     const raked = Math.sin(z * 2.25 + x * 0.28) * 0.007 + Math.sin(z * 4.6 + x * 0.42) * 0.003;
     floorPositions.setZ(index, (broad + raked * (0.42 + lane * 0.58)) * edgeFade);
   }
+  // Broad patches of worn sand break up the repeating detail texture.
+  shadeSurface(arenaFloorGeometry, sandMaterial, (u, v) => {
+    const wear = tileableFbm(u, v, 9, 4, 75);
+    const edge = smoothstep(0.30, 0.52, Math.hypot(u - 0.5, v - 0.5));
+    return 0.54 + wear * 0.65 - edge * 0.3;
+  });
   arenaFloorGeometry.computeVertexNormals();
   const arenaFloor = new THREE.Mesh(arenaFloorGeometry, sandMaterial);
   arenaFloor.name = "singlePlaneSandLookFloor";
@@ -2308,12 +2335,12 @@ function buildArenaShell() {
   }
 
   const rearArenaWallMaterial = new THREE.MeshStandardMaterial({
-    color: 0xeee7d7,
+    color: 0xc3bcad,
     roughness: 0.94,
     metalness: 0.015,
     map: proceduralTextures.wallStone,
     normalMap: proceduralTextures.wallStoneNormal,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughnessMap: proceduralTextures.wallStoneRough,
     side: THREE.DoubleSide,
   });
@@ -2321,9 +2348,14 @@ function buildArenaShell() {
   const regularWallHeight = 5.46 * REGULAR_WALL_HEIGHT_SCALE;
   const regularWallTopY = regularWallBottomY + regularWallHeight;
   const rearArenaWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(1, 1, regularWallHeight, 96, 1, true, rearCylinderStart, rearWallSpan),
+    new THREE.CylinderGeometry(1, 1, regularWallHeight, 160, 32, true, rearCylinderStart, rearWallSpan),
     rearArenaWallMaterial,
   );
+  shadeSurface(rearArenaWall.geometry, rearArenaWallMaterial, (u, v) => {
+    const dust = tileableFbm(u, v, 12, 3, 17);
+    const recess = smoothstep(0, 0.18, v) * (1 - smoothstep(0.88, 1, v));
+    return (0.39 + 0.61 * recess) * (0.56 + dust * 0.65);
+  });
   rearArenaWall.name = "rearArenaFighterBackWall";
   rearArenaWall.scale.set(18.8, 1, 12.8);
   rearArenaWall.position.y = regularWallBottomY + regularWallHeight * 0.5;
@@ -3986,7 +4018,7 @@ function setCrowdDetailInstance(mesh, index, person, position, yaw, lift, side =
 function buildCrowd() {
   // Two additional occupied courses keep the upper gradas visually full. The
   // arena shell builds matching tread geometry through row 15.
-  const nearRows = IS_CONSTRAINED_DEVICE ? Math.max(sceneQuality.crowdNearRows, 3) : Math.max(sceneQuality.crowdNearRows, 10);
+  const nearRows = Math.max(sceneQuality.crowdNearRows, IS_CONSTRAINED_DEVICE ? 5 : 10);
   const farRows = IS_CONSTRAINED_DEVICE ? Math.max(sceneQuality.crowdFarRows, 3) : Math.max(sceneQuality.crowdFarRows, 8);
   const nearPerRow = IS_CONSTRAINED_DEVICE
     ? Math.max(sceneQuality.crowdPerRowNear, 64)
@@ -6910,29 +6942,17 @@ function playFighterClip(fighter, clipName, { restart = false, fade = 0.14, time
   }
 
   const nextAction = fighter.actions[clipName];
+  // setEffectiveWeight cancels a scheduled fade. Only set it on entry.
+  if (fighter.activeClip === clipName && !restart) {
+    return;
+  }
   nextAction.enabled = true;
   nextAction.setEffectiveTimeScale(timeScale);
   nextAction.setEffectiveWeight(1);
 
-  if (fighter.activeClip === clipName && !restart) {
-    return;
-  }
-
-  if (restart) {
-    nextAction.reset();
-  }
-
+  nextAction.reset().play();
   if (fighter.activeAction && fighter.activeAction !== nextAction) {
-    if (fighter.activeAction.getEffectiveTimeScale() === 0) {
-      // Warped cross-fades divide by the outgoing timeScale; a frozen action
-      // would poison the fade with NaN.
-      fighter.activeAction.setEffectiveTimeScale(1);
-    }
-    nextAction.reset();
-    nextAction.play();
-    nextAction.crossFadeFrom(fighter.activeAction, fade, true);
-  } else {
-    nextAction.play();
+    nextAction.crossFadeFrom(fighter.activeAction, fade, false);
   }
 
   fighter.activeAction = nextAction;
@@ -7108,13 +7128,31 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
       material.needsUpdate = true;
     } else if (material.name.includes("mat_skin")) {
       // Sun-tanned, oiled skin: mottled tone, sweat-sheen roughness breakup.
-      material.color.setHex(side > 0 ? 0xc28a67 : 0xad7658);
+      material.color.setHex(side > 0 ? 0xc89274 : 0xb67f68);
+      // Bake soft creases at muscle transitions. Geometry is shared by
+      // the two rigs, so build each vertex attribute only once.
+      const geometry = child.geometry;
+      if (/Thigh$|Calf$|UpperArm$|Forearm$/.test(child.name)) {
+        if (!geometry.attributes.color) {
+          geometry.computeBoundingBox();
+          const { min, max } = geometry.boundingBox;
+          const positions = geometry.attributes.position;
+          const tones = new Float32Array(positions.count * 3);
+          for (let i = 0; i < positions.count; i += 1) {
+            const t = (positions.getY(i) - min.y) / Math.max(0.001, max.y - min.y);
+            const occlusion = smoothstep(0, 0.28, Math.min(t, 1 - t));
+            tones.fill(0.65 + 0.35 * occlusion, 3 * i, 3 * i + 3);
+          }
+          geometry.setAttribute("color", new THREE.BufferAttribute(tones, 3));
+        }
+        material.vertexColors = true;
+      }
       material.map = proceduralTextures.skin ?? null;
       material.bumpMap = proceduralTextures.skinBump ?? null;
-      material.bumpScale = 0.028;
+      material.bumpScale = 0.013;
       material.roughnessMap = proceduralTextures.skinRough ?? null;
       if ("roughness" in material) {
-        material.roughness = 0.64;
+        material.roughness = 0.86;
       }
       if ("clearcoat" in material) {
         material.clearcoat = 0.12;
@@ -7296,6 +7334,13 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   const shieldElbow = namedNode(poseRoot, "shieldElbow");
   const spineRig = namedNode(poseRoot, "spineRig");
   const pelvisRig = namedNode(poseRoot, "pelvisRig");
+  // The torso and belt rotate independently. Extend the existing hip mesh
+  // inside both of them so their edges stay joined during a deep lean.
+  const waist = namedNode(poseRoot, "pelvisCore");
+  if (waist) {
+    waist.position.y = 0.055;
+    waist.scale.set(0.97, 1.06, 0.76);
+  }
   const neckRig = namedNode(poseRoot, "neckRig");
   const gladius = namedNode(poseRoot, "gladius");
   const leftLeg = namedNode(poseRoot, "leftLeg") ?? torso;
@@ -7304,6 +7349,14 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
   const rightKnee = namedNode(poseRoot, "rightKnee") ?? rightLeg;
   const leftFoot = namedNode(poseRoot, "leftFoot") ?? leftKnee;
   const rightFoot = namedNode(poseRoot, "rightFoot") ?? rightKnee;
+  // Place the heel below each ankle along the sandal's own forward axis.
+  // The feet have different yaw angles and share a mirrored parent.
+  for (const foot of [leftFoot, rightFoot]) {
+    const sandal = foot.children.find((node) => node.name.endsWith("SandalRig"));
+    if (sandal) {
+      sandal.position.set(0.20, 0, 0).applyQuaternion(sandal.quaternion);
+    }
+  }
   const clothPieces = [
     ...collectNamedNodes(poseRoot, "pteruges_"),
     ...collectNamedNodes(poseRoot, "clothStrip"),
@@ -7416,6 +7469,7 @@ function createAssetBackedFighter({ accentColor, armorColor, side, shieldType })
     accentLight,
     clothPieces,
     softHorsehair,
+    soles: ["leftLegSandalSole", "rightLegSandalSole"].map((name) => namedNode(poseRoot, name)),
     mixer,
     actions,
     activeAction: null,
@@ -8144,17 +8198,13 @@ async function enhanceVisualsWithAssets(players, sceneObjects, { fightersOnly = 
     swapPlayerFighter(players[0], upgradedFighters[0]);
     swapPlayerFighter(players[1], upgradedFighters[1]);
 
-    // Compact devices still use the complete anatomical fighter model. Only
-    // decorative arena props are skipped to keep mobile parsing and GPU work
-    // under control without ever exposing the primitive oval placeholders.
-    if (fightersOnly) {
-      return true;
-    }
-
+    // The emperor is centered in portrait too. Skip the off-camera gates
+    // there and keep the procedural balcony if decorative assets fail.
     const [imperialBoxTemplate, arenaGateTemplate] = await Promise.all([
-      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.imperialBox),
-      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.arenaGate),
+      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.imperialBox).catch(() => null),
+      fightersOnly ? null : gltfLoader.loadAsync(sceneAssets.manifest.heroProps.arenaGate).catch(() => null),
     ]);
+    if (!imperialBoxTemplate) return true;
     sceneAssets.imperialBoxTemplate = imperialBoxTemplate;
     sceneAssets.arenaGateTemplate = arenaGateTemplate;
 
@@ -8163,8 +8213,10 @@ async function enhanceVisualsWithAssets(players, sceneObjects, { fightersOnly = 
     sceneObjects.imperialBox = buildImperialBoxFromAsset();
     imperialBox = sceneObjects.imperialBox;
 
-    clearHeroGates(sceneObjects.heroGates);
-    sceneObjects.heroGates = buildHeroGates();
+    if (arenaGateTemplate) {
+      clearHeroGates(sceneObjects.heroGates);
+      sceneObjects.heroGates = buildHeroGates();
+    }
 
     if (sceneObjects.crowdPack?.farCrowd?.material && sceneAssets.textures.crowdCard) {
       sceneObjects.crowdPack.farCrowd.material.map = sceneAssets.textures.crowdCard;
@@ -8274,6 +8326,9 @@ function resetPlayerState(player, x, facing) {
   player.attack = null;
   player.recoverTimer = 0;
   player.stepTime = 0;
+  player.fighter.cadence = 0;
+  player.fighter.floorLift = undefined;
+  player.fighter.support = 0;
   player.footDustTimer = 0;
   player.footprintTimer = 0;
   player.footprintSide = player.id === "p1" ? -1 : 1;
@@ -9376,7 +9431,7 @@ function buildImpactEffectsUpdater(effects) {
   };
 }
 
-function updateAssetDrivenFighter(player, opponent, dt, elapsed) {
+function updateAssetDrivenFighter(player, opponent, dt) {
   const fighter = player.fighter;
   if (!fighter.usingClips || !fighter.mixer) {
     return false;
@@ -9431,7 +9486,13 @@ function updateAssetDrivenFighter(player, opponent, dt, elapsed) {
   } else if (Math.abs(player.velocityX) > 0.24 || Math.abs(player.moveInput) > 0.08) {
     clipName = "locomotion";
     const strideSpeed = clamp(Math.abs(player.velocityX) / GAME.moveSpeed, 0, 1.2);
-    timeScale = 0.76 + strideSpeed * 0.52 + Math.abs(Math.sin(elapsed * 0.8)) * 0.03;
+    // Reverse the walking cycle while backing up. Ease through direction
+    // changes so a short AI input does not snap the legs to a new phase.
+    const direction = Math.sign(player.velocityX * player.facing);
+    const cadence = direction * Math.min(1.85, strideSpeed * 2.1);
+    const previous = fighter.activeClip === "locomotion" ? fighter.cadence : 0;
+    fighter.cadence = damp(previous, cadence, 1 - Math.exp(-dt * 18));
+    timeScale = fighter.cadence;
     fade = 0.18;
   }
 
@@ -9851,10 +9912,8 @@ if (IS_CONSTRAINED_DEVICE) {
 }
 
 buildArchRow({ count: 56, radiusX: 31.6, radiusZ: 23.7, y: 3.05, postHeight: 4.4, archWidth: 2.05, depth: 1.1 });
-if (!IS_CONSTRAINED_DEVICE) {
-  buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
-  buildArchRow({ count: 68, radiusX: 31.2, radiusZ: 23.2, y: 13.1, postHeight: 3.3, archWidth: 1.72, depth: 0.92 });
-}
+buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
+buildArchRow({ count: 68, radiusX: 31.2, radiusZ: 23.2, y: 13.1, postHeight: 3.3, archWidth: 1.72, depth: 0.92 });
 let imperialBox = buildImperialBox();
 const sails = buildVelarium();
 const banners = buildBanners();
@@ -10355,9 +10414,9 @@ function updateAmbient(dt, elapsed) {
   if (lighting.skyDome) {
     lighting.skyDome.material.uniforms.time.value = elapsed;
   }
-  lighting.sunLight.intensity = 2.35 + matchState.spectacleLevel * 0.14;
+  lighting.sunLight.intensity = 3.1 + matchState.spectacleLevel * 0.14;
   lighting.fill.intensity = 1.7 + matchState.spectacleLevel * 0.28;
-  lighting.rimLight.intensity = 0.78 + matchState.spectacleLevel * 0.08;
+  lighting.rimLight.intensity = 1.3 + matchState.spectacleLevel * 0.08;
 }
 
 function updateAiController(player, opponent, elapsed, nowMs) {
@@ -10750,6 +10809,94 @@ Object.assign(window.MAXIMUS_DEBUG, {
   debugResolveStrikeScenario,
 });
 
+// Use the actual animated sole bounds, including the mirrored right rig.
+// Only move the rendered root. The simulation keeps its original positions.
+function soleHeight(sole) {
+  sole.updateWorldMatrix(true, false);
+  const m = sole.matrixWorld.elements;
+  if (!sole.geometry.boundingBox) sole.geometry.computeBoundingBox();
+  const { min, max } = sole.geometry.boundingBox;
+  return m[13] + Math.min(m[1] * min.x, m[1] * max.x)
+    + Math.min(m[5] * min.y, m[5] * max.y) + Math.min(m[9] * min.z, m[9] * max.z);
+}
+
+// In a standing guard both feet support the body. Lower the hips toward
+// the higher foot and flex the other knee while preserving both bone lengths.
+// Solve in the hip parent's space so the same math works for the mirrored rig.
+const legDown = new THREE.Vector3();
+const thigh = new THREE.Vector3();
+const shin = new THREE.Vector3();
+const ankle = new THREE.Vector3();
+const kneeTarget = new THREE.Vector3();
+const bend = new THREE.Quaternion();
+
+function flexLeg(hip, knee, foot, lift) {
+  if (knee.parent !== hip || foot.parent !== knee) return;
+  thigh.copy(knee.position).applyQuaternion(hip.quaternion);
+  shin.copy(foot.position).applyQuaternion(knee.quaternion).applyQuaternion(hip.quaternion);
+  ankle.addVectors(thigh, shin).addScaledVector(legDown, -lift / FIGHTER_VISUAL_SCALE);
+  const reach = ankle.length();
+  if (reach < 0.01) return;
+  ankle.normalize();
+  const along = (thigh.lengthSq() - shin.lengthSq() + reach * reach) / (2 * reach);
+  const width = Math.sqrt(Math.max(0, thigh.lengthSq() - along * along));
+  // The knee points toward the front of the local rig even at full extension.
+  kneeTarget.set(0, 0, 1).addScaledVector(ankle, -ankle.z).normalize();
+  kneeTarget.multiplyScalar(width).addScaledVector(ankle, along);
+  ankle.multiplyScalar(reach).sub(kneeTarget);
+  bend.setFromUnitVectors(thigh.normalize(), kneeTarget.normalize());
+  hip.quaternion.premultiply(bend);
+  shin.applyQuaternion(bend).normalize();
+  bend.setFromUnitVectors(shin, ankle.normalize());
+  bend.premultiply(tempQuaternion.copy(hip.quaternion).invert()).multiply(hip.quaternion);
+  knee.quaternion.premultiply(bend);
+}
+
+// Ease the sole toward the sand normal during support, keeping the clip's
+// heel-to-toe roll while the foot is swinging.
+const ankleUp = new THREE.Vector3();
+const floorNormal = new THREE.Vector3();
+function levelFoot(foot, support) {
+  foot.parent.updateWorldMatrix(true, false);
+  const m = foot.parent.matrixWorld.elements;
+  floorNormal.set(m[1], m[5], m[9]).normalize();
+  ankleUp.set(0, 1, 0).applyQuaternion(foot.quaternion);
+  bend.setFromUnitVectors(ankleUp, floorNormal).multiply(foot.quaternion);
+  foot.quaternion.slerp(bend, support);
+}
+
+function settleFeet(player, dt) {
+  const f = player.fighter;
+  if (!f.soles?.[0] || !f.soles[1] || !f.usingClips) return;
+  const standing = !player.ko && player.y < 0.001 && !player.attack &&
+    player.hurtTimer <= 0 && Math.abs(player.velocityX) < 0.35 && !matchState.isOver;
+  f.support = damp(f.support ?? 0, standing ? 1 : 0, 1 - Math.exp(-dt * 14));
+  // Express ground normal in the animated torso's frame, including reflection.
+  f.leftLeg.parent.updateWorldMatrix(true, false);
+  const m = f.leftLeg.parent.matrixWorld.elements;
+  legDown.set(-m[1], -m[5], -m[9]).normalize();
+  if (f.support > 0.001) {
+    levelFoot(f.leftFoot, f.support);
+    levelFoot(f.rightFoot, f.support);
+  }
+  const left = soleHeight(f.soles[0]);
+  const right = soleHeight(f.soles[1]);
+  const base = Math.min(left, right);
+  const sink = Math.min(0.38, Math.abs(left - right)) * f.support;
+  let contact = base;
+  if (sink > 0.001) {
+    if (left < right) flexLeg(f.leftLeg, f.leftKnee, f.leftFoot, sink);
+    else flexLeg(f.rightLeg, f.rightKnee, f.rightFoot, sink);
+    levelFoot(left < right ? f.leftFoot : f.rightFoot, f.support);
+    contact = Math.min(soleHeight(f.soles[0]), soleHeight(f.soles[1]));
+  }
+  const target = player.ko ? 0 : clamp(GAME.sandSurfaceY + player.y - contact, -0.35, 1.4);
+  const prev = f.floorLift ?? target;
+  f.floorLift = damp(prev, target, 1 - Math.exp(-dt * (target > prev ? 42 : 19)));
+  // Lift the model only, leaving the ground marker and broad shadow in place.
+  f.poseRoot.position.y += f.floorLift / f.root.scale.y;
+}
+
 function animatePlayer(player, opponent, elapsed, dt) {
   const fighter = player.fighter;
   const step = Math.sin(player.stepTime * 1.8);
@@ -10790,7 +10937,7 @@ function animatePlayer(player, opponent, elapsed, dt) {
     trailScale = 0.95 + eased * 0.6;
   }
 
-  const assetDriven = updateAssetDrivenFighter(player, opponent, dt, elapsed);
+  const assetDriven = updateAssetDrivenFighter(player, opponent, dt);
   if (!assetDriven) {
     const torsoTilt = player.hurtTimer > 0 ? Math.sin(elapsed * 38) * 0.08 : -player.moveInput * 0.07;
     fighter.torso.rotation.z = damp(fighter.torso.rotation.z, torsoTilt, 0.18);
@@ -10805,6 +10952,7 @@ function animatePlayer(player, opponent, elapsed, dt) {
   }
 
   applyFighterMotionOverlay(player, opponent, elapsed, dt);
+  settleFeet(player, dt);
   updateSoftHorsehairPhysics(fighter, player, elapsed, dt);
 
   const contactPulse = clamp(player.contactTimer / GAME.contactVisualTime, 0, 1);
@@ -10925,24 +11073,32 @@ function updateCamera(dt) {
 
   const railX = clamp(midpointX * 0.18, -GAME.cameraRailMaxX, GAME.cameraRailMaxX);
   const desiredX = railX + microHandheldX + neutralOrbitX + koOrbit;
-  const desiredY = 6.65 + microHandheldY + neutralBreathY + maxJump * 0.16 - Math.max(0, 2.8 - spread) * 0.025 + koPush * 0.42 + mobileWeight * 0.52;
-  const desiredZ = 19.6 + spread * 0.14 + neutralBreathZ - cameraImpactWeight * 0.08 - hitPunch * 0.34 - koPush * 1.45 + mobileWeight * 8.5;
+  const desiredY = 6.15 + microHandheldY + neutralBreathY + maxJump * 0.16 - Math.max(0, 2.8 - spread) * 0.025 + koPush * 0.42 + mobileWeight * 0.85;
+  // Stay inside the near stands. Portrait follows the pair and widens the
+  // lens as they separate instead of dollying through the front rows.
+  const desiredZ = 17.3 + Math.min(spread, 7) * 0.22 + neutralBreathZ
+    - cameraImpactWeight * 0.08 - hitPunch * 0.34 - koPush * 1.1 + mobileWeight * 1.45;
   const baseLookX = clamp(
     midpointX * 0.08 + (aggressor ? aggressor.facing * 0.18 : 0) + neutralLookX,
     -GAME.cameraLookMaxX,
     GAME.cameraLookMaxX,
   );
-  const baseLookY = 3.35 + maxJump * 0.12 + neutralBreathY * 0.35 + mobileWeight * 0.14;
+  const baseLookY = 3.75 + maxJump * 0.12 + neutralBreathY * 0.35 + mobileWeight * 0.14;
   const baseLookZ = -2.9 - Math.max(0, 2 - spread) * 0.08 - neutralBreathZ * 0.18;
   const impactLookBlend = clamp(cameraImpactWeight * 0.16, 0, 0.055);
-  const desiredLookX = mix(baseLookX, matchState.impact.position.x, impactLookBlend);
+  const follow = clamp((1.85 - camera.aspect) / 1.1, 0, 1);
+  const trackedX = mix(baseLookX, midpointX, 0.38 + 0.62 * follow);
+  const desiredLookX = mix(trackedX, matchState.impact.position.x, impactLookBlend);
   const desiredLookY = mix(baseLookY, matchState.impact.position.y, impactLookBlend * 0.7);
   const desiredLookZ = mix(baseLookZ, matchState.impact.position.z - 0.22, impactLookBlend);
 
-  camera.position.x = damp(camera.position.x, desiredX, 0.08);
-  camera.position.y = damp(camera.position.y, desiredY, 0.08);
-  camera.position.z = damp(camera.position.z, desiredZ, 0.08);
-  camera.fov = damp(camera.fov, 39.5 - closeDuelWeight * 1.4 - hitPunch * 1.9 - koPush * 2.2 + mobileWeight * 10.5, 0.12);
+  const tracking = 1 - Math.exp(-dt * 5);
+  camera.position.x = damp(camera.position.x, desiredX, tracking);
+  camera.position.y = damp(camera.position.y, desiredY, tracking);
+  camera.position.z = damp(camera.position.z, desiredZ, tracking);
+  const lens = 40 - closeDuelWeight * 1.4 - hitPunch * 1.9 - koPush * 2.2 + mobileWeight * 6;
+  const fit = 2 * Math.atan((spread + 4.9) / (2 * desiredZ * camera.aspect)) * THREE.MathUtils.RAD2DEG;
+  camera.fov = damp(camera.fov, Math.max(lens, Math.min(96, fit)), 1 - Math.exp(-dt * 8));
   camera.updateProjectionMatrix();
 
   matchState.director.shakeTime = Math.max(0, matchState.director.shakeTime - dt);
@@ -10995,6 +11151,28 @@ function updateHUD() {
   updateRoundNarrative();
 }
 
+const shadowTransform = new THREE.Object3D();
+
+function updateFootShadows() {
+  let index = 0;
+  for (const { fighter } of players) {
+    if (!fighter.soles) continue;
+    for (const sole of fighter.soles) {
+      if (!sole) continue;
+      const height = Math.max(0, soleHeight(sole) - GAME.sandSurfaceY);
+      const m = sole.matrixWorld.elements;
+      const contact = 1 - smoothstep(0, 0.64, height);
+      shadowTransform.rotation.set(-Math.PI / 2, 0, Math.atan2(-m[2], m[0]));
+      shadowTransform.position.set(m[12], GAME.sandSurfaceY + 0.002, m[14]);
+      shadowTransform.scale.set(0.94 * contact, 0.39 * contact, 1);
+      shadowTransform.updateMatrix();
+      footShadows.setMatrixAt(index++, shadowTransform.matrix);
+    }
+  }
+  footShadows.count = index;
+  footShadows.instanceMatrix.needsUpdate = true;
+}
+
 function animate(timestamp) {
   clock.update(timestamp);
   const dt = Math.min(Math.max(clock.getDelta(), 0), 0.033);
@@ -11035,35 +11213,7 @@ function animate(timestamp) {
   animatePlayer(players[0], players[1], elapsed, simDt);
   animatePlayer(players[1], players[0], elapsed, simDt);
 
-  {
-    const _fsM = new THREE.Matrix4();
-    const _fsQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, sunShadowAngle));
-    const _fsP = new THREE.Vector3();
-    const _fsS = new THREE.Vector3();
-    for (let pi = 0; pi < 2; pi += 1) {
-      const pl = players[pi];
-      const lp = clamp(pl.landImpact, 0, 1.25);
-      const airScale = clamp(1.0 - pl.y * 0.55 + lp * 0.12, 0.4, 1.0);
-      const groundY = GAME.sandSurfaceY + 0.002;
-      const footOffsets = [
-        { dx: pl.facing * -0.28, dz: -0.18 },
-        { dx: pl.facing * 0.28, dz: 0.18 },
-      ];
-      for (let fi = 0; fi < 2; fi += 1) {
-        const fo = footOffsets[fi];
-        _fsP.set(
-          pl.x + fo.dx + sunShadowDirection.x * 0.18,
-          groundY,
-          pl.z + fo.dz + sunShadowDirection.z * 0.18,
-        );
-        _fsS.set(0.62 * airScale, 0.16 * airScale, 1);
-        _fsM.compose(_fsP, _fsQ, _fsS);
-        footShadows.setMatrixAt(pi * 2 + fi, _fsM);
-      }
-    }
-    footShadows.instanceMatrix.needsUpdate = true;
-  }
-
+  updateFootShadows();
   updateGroundPuffs(groundPuffs, fxDt);
   updateSandMarks(sandMarks, dt);
   updateKoBloodPool(koBloodPool, fxDt);

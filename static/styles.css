@@ -119,7 +119,9 @@ select {
 .arena-stage {
   position: relative;
   min-height: 100svh;
+  /* Keep focus on overlay controls from scrolling the canvas off screen. */
   overflow: hidden;
+  overflow: clip;
 }
 
 #scene {
