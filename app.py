@@ -160,6 +160,27 @@ app = Flask(
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 
+def build_asset_version() -> str:
+    explicit = os.getenv("MAXIMUS_ASSET_VERSION", "").strip()
+    if explicit:
+        return re.sub(r"[^a-zA-Z0-9._-]", "-", explicit)[:64]
+
+    tracked_assets = (
+        BASE_DIR / "static" / "app.js",
+        BASE_DIR / "static" / "styles.css",
+        BASE_DIR / "static" / "assets" / "manifest.json",
+        BASE_DIR / "vendor" / "three" / "package.json",
+    )
+    latest_mtime = max(
+        (path.stat().st_mtime_ns for path in tracked_assets if path.exists()),
+        default=0,
+    )
+    return f"{latest_mtime:x}"
+
+
+ASSET_VERSION = build_asset_version()
+
+
 @app.after_request
 def _disable_static_cache(response):
     if request.path.startswith("/static/"):
@@ -245,7 +266,15 @@ def build_client_config() -> dict[str, Any]:
         "decisionIntervalMs": read_int_env("AI_DECISION_INTERVAL_MS", 450, minimum=250, maximum=4000),
         "fighters": fighters,
         "allowedActions": list(ALLOWED_ACTIONS),
-        "assetManifestUrl": "/static/assets/manifest.json",
+        "assetManifestUrl": f"/static/assets/manifest.json?v={ASSET_VERSION}",
+        # Recorded sound effects layered over the procedural WebAudio engine.
+        # Absolute "/static/..." paths so the mounted site can rewrite them to
+        # "/gladiator/static/..."; the arena falls back to synthesis if a clip
+        # fails to load (offline, headless, or blocked).
+        "audioClips": {
+            "block": f"/static/assets/audio/block.mp3?v={ASSET_VERSION}",
+            "crowd": f"/static/assets/audio/crowd.mp3?v={ASSET_VERSION}",
+        },
         "sceneQualityPreset": os.getenv("SCENE_QUALITY_PRESET", "balanced").strip() or "balanced",
         "fallbackEnabled": True,
         "localFallbackActive": not live_ready,
@@ -790,6 +819,7 @@ def index():
     return render_template(
         "index.html",
         three_version=read_three_version(),
+        asset_version=ASSET_VERSION,
         app_config=config,
         matchup_title=build_matchup_title(config),
     )
