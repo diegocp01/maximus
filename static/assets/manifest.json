@@ -36,7 +36,7 @@
   },
   "heroProps": {
     "imperialBox": "/static/assets/props/imperial_box.gltf?v=20260703-royalbox01",
-    "arenaGate": "/static/assets/props/arena_gate.gltf"
+    "arenaGate": "/static/assets/props/arena_gate.gltf?v=20260711-arena-gate01"
   },
   "textures": {
     "stone": "/static/assets/textures/stone.svg",

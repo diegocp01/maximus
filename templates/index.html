@@ -9,7 +9,20 @@
       content="A Roman Colosseum AI-versus-AI fighting game built with Flask and Three.js."
     />
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ asset_version }}" />
+    <link
+      rel="modulepreload"
+      href="{{ url_for('static', filename='app.js') }}?v={{ asset_version }}"
+      fetchpriority="high"
+    />
+    <link
+      rel="modulepreload"
+      href="/vendor/three/build/three.module.js?v={{ three_version }}"
+    />
+    <link
+      rel="modulepreload"
+      href="/vendor/three/examples/jsm/loaders/GLTFLoader.js?v={{ three_version }}"
+    />
     <script type="importmap">
       {
         "imports": {
@@ -112,6 +125,18 @@
         </section>
 
         <div class="arena-title-pill" aria-label="Match title">AI Gladiator Arena</div>
+
+        <button
+          id="soundToggle"
+          class="sound-toggle"
+          type="button"
+          aria-pressed="false"
+          aria-label="Mute arena sound"
+          title="Mute arena sound"
+        >
+          <span class="sound-toggle-icon" aria-hidden="true">🔊</span>
+          <span class="sr-only">Toggle arena sound</span>
+        </button>
 
         <aside id="decisionFeed" class="decision-feed" aria-label="Live model decision log">
           <div class="decision-feed-header">
@@ -293,6 +318,6 @@
       </section>
     </main>
 
-    <script type="module" src="{{ url_for('static', filename='app.js') }}"></script>
+    <script type="module" src="{{ url_for('static', filename='app.js') }}?v={{ asset_version }}"></script>
   </body>
 </html>

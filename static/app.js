@@ -3,10 +3,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
-import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const canvas = document.querySelector("#scene");
@@ -173,6 +171,12 @@ const REQUESTED_QUALITY_PRESET =
   typeof appConfig.sceneQualityPreset === "string" && appConfig.sceneQualityPreset
     ? appConfig.sceneQualityPreset
     : "balanced";
+const IS_COMPACT_TOUCH_DEVICE = window.matchMedia(
+  "(max-width: 760px), (pointer: coarse) and (max-width: 1024px)",
+).matches;
+const DEVICE_MEMORY_GB = Number(navigator.deviceMemory || 0);
+const IS_MEMORY_CONSTRAINED = DEVICE_MEMORY_GB > 0 && DEVICE_MEMORY_GB <= 4;
+const IS_CONSTRAINED_DEVICE = IS_COMPACT_TOUCH_DEVICE || IS_MEMORY_CONSTRAINED;
 const DEFAULT_QUALITY_PRESET = {
   crowdNearRows: 5,
   crowdFarRows: 8,
@@ -189,9 +193,28 @@ const DEFAULT_QUALITY_PRESET = {
 let sceneQuality = { ...DEFAULT_QUALITY_PRESET };
 let preloadedAssetManifest = null;
 
+function applyDeviceQualityLimits(preset) {
+  if (!IS_CONSTRAINED_DEVICE) {
+    return preset;
+  }
+
+  return {
+    ...preset,
+    crowdNearRows: Math.min(preset.crowdNearRows, 4),
+    crowdFarRows: Math.min(preset.crowdFarRows, 4),
+    crowdPerRowNear: Math.min(preset.crowdPerRowNear, 76),
+    crowdPerRowFar: Math.min(preset.crowdPerRowFar, 92),
+    dustCount: Math.min(preset.dustCount, 180),
+    pixelRatioMax: Math.min(preset.pixelRatioMax, 1.25),
+    shadowMapSize: Math.min(preset.shadowMapSize, 1024),
+    bloomStrength: 0,
+    gtao: false,
+  };
+}
+
 async function preloadQualityPreset() {
   try {
-    const response = await fetch(ASSET_MANIFEST_URL, { cache: "no-cache" });
+    const response = await fetch(ASSET_MANIFEST_URL);
     if (!response.ok) {
       return;
     }
@@ -200,10 +223,12 @@ async function preloadQualityPreset() {
     const presetName = REQUESTED_QUALITY_PRESET || preloadedAssetManifest.defaultQualityPreset || "balanced";
     const manifestPreset = preloadedAssetManifest.qualityPresets?.[presetName];
     if (manifestPreset && typeof manifestPreset === "object") {
-      sceneQuality = { ...sceneQuality, ...manifestPreset };
+      sceneQuality = applyDeviceQualityLimits({ ...sceneQuality, ...manifestPreset });
     }
   } catch (error) {
     console.warn("Scene quality manifest unavailable; using built-in visual preset.", error);
+  } finally {
+    sceneQuality = applyDeviceQualityLimits(sceneQuality);
   }
 }
 
@@ -228,7 +253,7 @@ scene.fog = new THREE.Fog(0xa8a08e, 70, 280);
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: true,
+  antialias: !IS_CONSTRAINED_DEVICE,
   alpha: false,
   powerPreference: "high-performance",
 });
@@ -240,10 +265,18 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.04;
 
-const pmremGenerator = new THREE.PMREMGenerator(renderer);
-scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.34;
-pmremGenerator.dispose();
+if (!IS_CONSTRAINED_DEVICE) {
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.34;
+  pmremGenerator.dispose();
+} else {
+  // PMREM shader compilation is disproportionately expensive on phones and
+  // can block the first frame for several seconds. Direct arena lights still
+  // give the lightweight arena materials their shape and contrast.
+  scene.environment = null;
+  scene.environmentIntensity = 0.18;
+}
 
 const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 400);
 camera.position.set(0, 6.65, 19.6);
@@ -264,6 +297,12 @@ const sceneAssets = {
   imperialBoxTemplate: null,
   arenaGateTemplate: null,
 };
+const detailedFighterTemplatePromise = preloadedAssetManifest?.fighters?.base
+  ? gltfLoader.loadAsync(preloadedAssetManifest.fighters.base).then(
+      (asset) => ({ asset, error: null }),
+      (error) => ({ asset: null, error }),
+    )
+  : null;
 
 const tempMatrix = new THREE.Matrix4();
 const tempQuaternion = new THREE.Quaternion();
@@ -314,7 +353,9 @@ const FRONT_GAP_CENTER = Math.PI * 0.5;
 const FRONT_GAP_START = FRONT_GAP_CENTER + FRONT_GAP_ANGLE * 0.5;
 const FRONT_CLEAR_ANGLE = Math.PI * 1.18;
 const CLEAN_REAR_WALL_CENTER = -Math.PI * 0.5;
-const CLEAN_REAR_WALL_SPAN = Math.PI * 0.72;
+// Wrap the rear architecture far enough around both sides that its endpoints
+// stay outside ultrawide camera framing instead of appearing as hard cutoffs.
+const CLEAN_REAR_WALL_SPAN = Math.PI * 0.96;
 const CLEAN_REAR_WALL_START = CLEAN_REAR_WALL_CENTER - CLEAN_REAR_WALL_SPAN * 0.5;
 const CLEAN_REAR_CYLINDER_START = Math.PI * 0.5 - (CLEAN_REAR_WALL_START + CLEAN_REAR_WALL_SPAN);
 const CROWD_REAR_WALL_DEPTH = -10.5;
@@ -582,13 +623,13 @@ function modelLineFor(player) {
   const controller = player.controller;
   const model = controller?.model || "model not set";
   if (TEST_MODE) {
-    return `${model} • test mode — no API calls`;
+    return `${model} • test mode, no API calls`;
   }
   if (!controller?.configured) {
-    return `${model} • LOCAL FALLBACK — no API key`;
+    return `${model} • LOCAL FALLBACK, no API key`;
   }
   if (player.ai.liveDegraded) {
-    return `${model} • API DOWN — local fallback driving`;
+    return `${model} • API DOWN, local fallback driving`;
   }
   return `${model} • live`;
 }
@@ -1106,6 +1147,12 @@ function createHeightField(size, sampler) {
   return field;
 }
 
+function sampleHeightField(field, size, u, v) {
+  const x = Math.min(Math.floor(u * size), size - 1);
+  const y = Math.min(Math.floor(v * size), size - 1);
+  return field[y * size + x];
+}
+
 function fieldToCanvas(field, size, colorize) {
   const canvasEl = document.createElement("canvas");
   canvasEl.width = size;
@@ -1174,8 +1221,7 @@ function createProceduralTextureSet() {
   // the bright ivory reference instead of reading as loose orange dirt.
   const sandSize = 1024;
   const pebbleField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 210, 1, 57));
-  const pebbleAt = (u, v) =>
-    pebbleField[Math.min(Math.floor(v * sandSize), sandSize - 1) * sandSize + Math.min(Math.floor(u * sandSize), sandSize - 1)];
+  const pebbleAt = (u, v) => sampleHeightField(pebbleField, sandSize, u, v);
   const wrappedDelta = (a, b) => {
     const delta = a - b;
     return delta - Math.round(delta);
@@ -1217,12 +1263,23 @@ function createProceduralTextureSet() {
       Math.pow(Math.max(0, Math.sin((v + warp * 0.12) * Math.PI * 42 + u * 4.5 + 1.8)), 5.2) * 0.25;
     return clamp(comb * 0.5 + 0.5, 0, 1) * 0.44 + fineRidges * 0.34 + windDrag * 0.22;
   };
+  // These deterministic masks are reused by multiple color/height passes.
+  // Compute them once instead of repeating the expensive FBM and footprint
+  // loops for every generated texture; the resulting pixels stay the same.
+  const footField = createHeightField(sandSize, trampledFootDepression);
+  const rippleField = createHeightField(sandSize, rippleWave);
+  const trampleField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 14, 3, 83));
+  const dampField = createHeightField(sandSize, (u, v) => tileableFbm(u, v, 3, 2, 67));
+  const footAt = (u, v) => sampleHeightField(footField, sandSize, u, v);
+  const rippleAt = (u, v) => sampleHeightField(rippleField, sandSize, u, v);
+  const trampleAt = (u, v) => sampleHeightField(trampleField, sandSize, u, v);
+  const dampAt = (u, v) => sampleHeightField(dampField, sandSize, u, v);
   const sandField = createHeightField(sandSize, (u, v) => {
     const basins = tileableFbm(u, v, 3, 3, 23);
-    const trample = tileableFbm(u, v, 14, 3, 83);
+    const trample = trampleAt(u, v);
     const rakeWarp = tileableFbm(u, v, 5, 2, 31);
     // rake now reads across the whole floor: a subtle baseline everywhere plus
-    // a stronger pass where the mask peaks — finer lines (freq 52 -> 68)
+    // a stronger pass where the mask peaks, finer lines (freq 52 -> 68)
     const rakeMask = 0.4 + smoothstep(0.4, 0.64, tileableFbm(u, v, 4, 2, 101)) * 0.6;
     const rake = (Math.sin((v + rakeWarp * 0.18) * Math.PI * 68 + u * 7) * 0.5 + 0.5) * rakeMask;
     const crossRake = (Math.sin((u + rakeWarp * 0.14) * Math.PI * 44 + v * 5) * 0.5 + 0.5) * rakeMask * 0.4;
@@ -1236,8 +1293,8 @@ function createProceduralTextureSet() {
       Math.sin(v * Math.PI * 6 - u * 0.8) * 0.5 +
       Math.sin(v * Math.PI * 5 + u * 1.7 + 1.2) * 0.5;
     const furrowRidge = clamp((furrow / 1.5) * 0.5 + 0.5, 0, 1) * 0.05;
-    const disturbedWave = rippleWave(u, v);
-    const footDepression = trampledFootDepression(u, v);
+    const disturbedWave = rippleAt(u, v);
+    const footDepression = footAt(u, v);
     const footRim = smoothstep(0.16, 0.46, footDepression) * (1 - smoothstep(0.5, 0.9, footDepression));
     let height =
       basins * 0.12 + trample * 0.08 + rake * 0.24 + crossRake * 0.04 +
@@ -1252,10 +1309,10 @@ function createProceduralTextureSet() {
   const sandCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
     const warmPatch = tileableFbm(u, v, 2, 2, 47);
     const dustPatch = tileableFbm(u, v, 6, 2, 53);
-    const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
-    const trampleDark = smoothstep(0.52, 0.78, tileableFbm(u, v, 14, 3, 83));
-    const disturbedWave = rippleWave(u, v);
-    const footDepression = trampledFootDepression(u, v);
+    const damp = 1 - smoothstep(0.3, 0.55, dampAt(u, v));
+    const trampleDark = smoothstep(0.52, 0.78, trampleAt(u, v));
+    const disturbedWave = rippleAt(u, v);
+    const footDepression = footAt(u, v);
     const footRim = smoothstep(0.16, 0.44, footDepression) * (1 - smoothstep(0.5, 0.88, footDepression));
     // Ivory limestone sand with a restrained warm cast. The lighting adds the
     // remaining warmth; baking ochre into this map made the old floor muddy.
@@ -1375,7 +1432,7 @@ function createProceduralTextureSet() {
   const sandNormalCanvas = fieldToNormalCanvas(sandField, sandSize, 6.5);
   const sandRoughCanvas = fieldToCanvas(sandField, sandSize, (height, u, v) => {
     const glint = tileableFbm(u, v, 230, 1, 19);
-    const damp = 1 - smoothstep(0.3, 0.55, tileableFbm(u, v, 3, 2, 67));
+    const damp = 1 - smoothstep(0.3, 0.55, dampAt(u, v));
     let gray = 240 - damp * 26;
     if (glint > 0.82) {
       gray -= (glint - 0.82) * 420;
@@ -1459,7 +1516,7 @@ function createProceduralTextureSet() {
     if (v > 0.78 && v < 0.84) {
       height -= smoothstep(0.78, 0.81, v) * (1 - smoothstep(0.81, 0.84, v)) * 0.1;
     }
-    // blind-arch lunettes in upper third — 4 per tile (integer for seamless wrap)
+    // blind-arch lunettes in upper third, 4 per tile (integer for seamless wrap)
     if (v > 0.62) {
       const archU = (u * 4) % 1;
       const archCenter = Math.abs(archU - 0.5) * 2;
@@ -1685,40 +1742,16 @@ const CinematicGradeShader = {
 // presets (e.g. cinematic loaded from manifest) get the same pass order as an
 // upfront gtao:true preset.
 function ensureGtaoPass() {
-  // Retired in favor of the bokeh DoF pass: both cost a geometry/depth
-  // pre-pass, and DoF blurs exactly the far-field contact regions where
-  // GTAO was visible — running both dropped 60fps to 42 for no visible gain.
-  return;
-  if (!composer) {
-    return;
-  }
-  const alreadyPresent = composer.passes.some((p) => p instanceof GTAOPass);
-  if (alreadyPresent) {
-    return;
-  }
-  // Ground-truth ambient occlusion (cinematic preset only): the extra
-  // geometry pre-pass costs too many draw calls for a guaranteed 60fps on
-  // integrated GPUs, so the default preset skips it. Runs at half
-  // resolution — the upscale doubles as a soft blur.
-  const gtaoPass = new GTAOPass(scene, camera, Math.ceil(window.innerWidth / 2), Math.ceil(window.innerHeight / 2));
-  gtaoPass.output = GTAOPass.OUTPUT.Default;
-  gtaoPass.updateGtaoMaterial({
-    radius: sceneQuality.gtaoRadius ?? 0.55,
-    distanceExponent: 1.2,
-    thickness: 1,
-    scale: 1.1,
-    samples: 8,
-    distanceFallOff: 1,
-    screenSpaceRadius: false,
-  });
-  gtaoPass.blendIntensity = sceneQuality.gtaoBlendIntensity ?? 0.65;
-  const gtaoSetSize = gtaoPass.setSize.bind(gtaoPass);
-  gtaoPass.setSize = (width, height) => gtaoSetSize(Math.ceil(width / 2), Math.ceil(height / 2));
-  // Insert after RenderPass (index 0) so bloom and grade still follow it.
-  composer.insertPass(gtaoPass, 1);
+  // GTAO is intentionally retired: far-distance fog provides the separation
+  // without an extra geometry pass. Keep the helper as a compatibility no-op
+  // for existing quality manifests that still include a gtao flag.
 }
 
 function setupPostProcessing() {
+  if (IS_CONSTRAINED_DEVICE) {
+    return;
+  }
+
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
   if (sceneQuality.gtao) {
@@ -1739,7 +1772,7 @@ function setupPostProcessing() {
 }
 
 function updateQualityPreset(preset) {
-  sceneQuality = { ...sceneQuality, ...preset };
+  sceneQuality = applyDeviceQualityLimits({ ...sceneQuality, ...preset });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, sceneQuality.pixelRatioMax));
   if (typeof lighting !== "undefined" && lighting?.sunLight) {
     lighting.sunLight.shadow.mapSize.set(sceneQuality.shadowMapSize, sceneQuality.shadowMapSize);
@@ -1846,6 +1879,31 @@ function cloneMaterialIfNeeded(mesh) {
 
 setupPostProcessing();
 
+let mobileFirstPaintGroup = null;
+if (IS_CONSTRAINED_DEVICE) {
+  // Put a tiny, GPU-cheap arena silhouette on screen before the detailed
+  // Colosseum is assembled. This avoids showing a blocking loader during the
+  // synchronous geometry work on slower mobile browsers.
+  mobileFirstPaintGroup = new THREE.Group();
+  const previewFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(34, 34),
+    new THREE.MeshBasicMaterial({ color: 0xc5a57b }),
+  );
+  previewFloor.rotation.x = -Math.PI * 0.5;
+  previewFloor.position.set(0, 0, -2);
+  const previewWall = new THREE.Mesh(
+    new THREE.PlaneGeometry(32, 10),
+    new THREE.MeshBasicMaterial({ color: 0x9a755f }),
+  );
+  previewWall.position.set(0, 4.5, -12);
+  mobileFirstPaintGroup.add(previewFloor, previewWall);
+  scene.add(mobileFirstPaintGroup);
+  camera.lookAt(0, 2.8, -4);
+  renderer.render(scene, camera);
+  hideLoadingOverlay();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
 function buildSky() {
   const skyDome = new THREE.Mesh(
     new THREE.SphereGeometry(260, 48, 24),
@@ -1944,7 +2002,7 @@ function buildSky() {
   );
   skyDome.frustumCulled = false;
   // Painted first (before the no-depth sand floor at -100) so the floor's
-  // texture shows over the sky without the floor ever writing depth — see
+  // texture shows over the sky without the floor ever writing depth, see
   // the sandMaterial comment in buildArenaShell.
   skyDome.renderOrder = -200;
   scene.add(skyDome);
@@ -2142,7 +2200,7 @@ function buildArenaShell() {
     // below the plane during stance/steps, so any depth interaction (writing
     // depth, or drawing after the fighters in the transparent pass) slices
     // their legs at the sand line. The floor must only ever paint over the
-    // skydome — which draws first (renderOrder -200) — and never over
+    // skydome, which draws first (renderOrder -200), and never over
     // anything else.
     depthWrite: false,
   });
@@ -2640,7 +2698,7 @@ function buildArenaShell() {
     const friezeRX = 19.95;
     const friezeRZ = 13.85;
     const friezeY = 2.0;
-    // keep painted shields bright enough to survive the warm grade — the
+    // keep painted shields bright enough to survive the warm grade, the
     // original 0x6b1f18/0x1f3a6b read as black holes among the crowd
     const darkAccents = [0xa8402a, 0x5d76a8];
 
@@ -2885,7 +2943,7 @@ function buildArenaShell() {
   }
 
   // Cornice courses at the tier seams so the bowl reads as stacked storeys with
-  // distinct tiers instead of one stamped slab — each casts a strong horizontal
+  // distinct tiers instead of one stamped slab, each casts a strong horizontal
   // shadow line. Crowd terrace rows sit between these lines.
   const tierCornices = [
     { y: 7.35, radiusX: 31.9, radiusZ: 23.9, height: 0.55 },
@@ -3073,7 +3131,7 @@ function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth
     count,
   );
   // every surviving opening now gets a filler, cycling statue / bronze
-  // shield / urn by index % 3 — allocation bumped from ceil(count/6) to
+  // shield / urn by index % 3, allocation bumped from ceil(count/6) to
   // ceil(count/3) to cover the wider statue share
   const statueBodies = new THREE.InstancedMesh(
     new THREE.CapsuleGeometry(0.22, 0.95, 4, 8),
@@ -3161,7 +3219,7 @@ function buildArchRow({ count, radiusX, radiusZ, y, postHeight, archWidth, depth
       tempMatrix.compose(postPos, tempQuaternion, tempScale);
       posts.setMatrixAt(postIndex, tempMatrix);
 
-      // capital atop the post, base at its foot — simple carved relief so
+      // capital atop the post, base at its foot, simple carved relief so
       // piers read as columns instead of plain slabs
       const capitalPos = postPos.clone();
       capitalPos.y += postHeight * 0.5 + 0.06;
@@ -3795,7 +3853,7 @@ function buildBanners() {
 
 function buildPennants() {
   // Static section pennants: fixed "caught by the wind" pose baked directly
-  // into the shared flag geometry — no cloth sim, no per-frame updates.
+  // into the shared flag geometry, no cloth sim, no per-frame updates.
   const poleMaterial = new THREE.MeshStandardMaterial({
     color: 0x3a2a1a,
     roughness: 0.85,
@@ -3928,10 +3986,14 @@ function setCrowdDetailInstance(mesh, index, person, position, yaw, lift, side =
 function buildCrowd() {
   // Two additional occupied courses keep the upper gradas visually full. The
   // arena shell builds matching tread geometry through row 15.
-  const nearRows = Math.max(sceneQuality.crowdNearRows, 10);
-  const farRows = Math.max(sceneQuality.crowdFarRows, 8);
-  const nearPerRow = Math.max(sceneQuality.crowdPerRowNear, 168);
-  const farPerRow = Math.max(sceneQuality.crowdPerRowFar, 176);
+  const nearRows = IS_CONSTRAINED_DEVICE ? Math.max(sceneQuality.crowdNearRows, 3) : Math.max(sceneQuality.crowdNearRows, 10);
+  const farRows = IS_CONSTRAINED_DEVICE ? Math.max(sceneQuality.crowdFarRows, 3) : Math.max(sceneQuality.crowdFarRows, 8);
+  const nearPerRow = IS_CONSTRAINED_DEVICE
+    ? Math.max(sceneQuality.crowdPerRowNear, 64)
+    : Math.max(sceneQuality.crowdPerRowNear, 168);
+  const farPerRow = IS_CONSTRAINED_DEVICE
+    ? Math.max(sceneQuality.crowdPerRowFar, 72)
+    : Math.max(sceneQuality.crowdPerRowFar, 176);
 
   const nearCrowd = new THREE.InstancedMesh(
     new THREE.CapsuleGeometry(0.14, 0.52, 4, 8),
@@ -3976,7 +4038,7 @@ function buildCrowd() {
     nearRows * nearPerRow,
   );
 
-  // straw/leather sun hats on ~35% of near spectators — one slot per near
+  // straw/leather sun hats on ~35% of near spectators, one slot per near
   // person, non-hat slots hidden once at build time (item 7)
   const nearHats = new THREE.InstancedMesh(
     new THREE.ConeGeometry(0.13, 0.12, 8),
@@ -4313,7 +4375,7 @@ function buildGateDepthDressings() {
   ];
 
   // warm depth glow behind the bars, reusing the existing warm radial preset
-  // (see smokeTexture / createRadialTexture ~597/836) — subtle, static, no flicker
+  // (see smokeTexture / createRadialTexture ~597/836), subtle, static, no flicker
   const glowMaterial = new THREE.MeshBasicMaterial({
     map: smokeTexture,
     color: 0xffb066,
@@ -4332,7 +4394,7 @@ function buildGateDepthDressings() {
 
   const dressings = [];
   for (const placement of gatePlacements) {
-    // archVoid is BoxGeometry(2.6, 3.3, 1.08) in createArenaGateAsset — this
+    // archVoid is BoxGeometry(2.6, 3.3, 1.08) in createArenaGateAsset, this
     // is the opening the bars/glow need to fill once scaled to the placement.
     const openingWidth = 2.6 * placement.scale;
     const openingHeight = 3.3 * placement.scale;
@@ -4404,7 +4466,7 @@ function buildDiscardedProps() {
   return;
 
   // Battle debris lies flat in the sand: dropped shields, splintered planks,
-  // and half-buried stones — nothing stands upright to catch the eye.
+  // and half-buried stones, nothing stands upright to catch the eye.
   const props = [
     { x: -12.5, z: 7.8, r: 0.36 },
     { x: 13.4, z: 6.2, r: -0.55 },
@@ -4514,7 +4576,7 @@ function buildDiscardedProps() {
   rocks.setMatrixAt(props.length, _m);
   rocks.setColorAt(props.length, new THREE.Color(0x8d7244));
 
-  // chains — use seeded positions to match original deterministic layout
+  // chains, use seeded positions to match original deterministic layout
   const chainRng = [0.41, 0.72, 0.18, 0.56, 0.83, 0.29, 0.64, 0.07];
   for (let i = 0; i < 8; i += 1) {
     _q.setFromEuler(new THREE.Euler(Math.PI / 2, chainRng[i] * Math.PI, 0));
@@ -4772,27 +4834,117 @@ function buildDust() {
 // Procedural arena audio. Everything is synthesized through WebAudio, so there
 // are no asset files to ship and it works offline / in test mode. The context
 // is only created after a real user gesture; before that (and in headless
-// runs) every call is a silent no-op — no autoplay warnings, no errors.
-function createArenaAudio() {
+// runs) every call is a silent no-op, no autoplay warnings, no errors.
+function createArenaAudio(clipUrls = {}) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   let enabled = Boolean(AudioCtx);
   let gestureSeen = false;
+  let muted = false;
   let ctx = null;
   let master = null;
   let crowdGain = null;
+  let synthCrowdGain = null;
+  let sampleCrowdGain = null;
   let noiseBuffer = null;
+  let crowdBuffer = null;
+  const MASTER_LEVEL = 0.72;
 
-  function makeNoiseBuffer(seconds = 2) {
+  // Recorded clips (block, crowd) decoded lazily after the first gesture. Any
+  // that fail to load stay null and the matching synthesized effect is used, so
+  // the arena still has sound offline / in headless test runs.
+  const samples = { block: null, crowd: null };
+  let samplesRequested = false;
+  let crowdBedStarted = false;
+
+  function makeNoiseBuffer(seconds = 2, warmth = 0.2) {
     const length = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     let last = 0;
     for (let i = 0; i < length; i += 1) {
       const white = Math.random() * 2 - 1;
-      last = (last + 0.02 * white) / 1.02; // brown-ish noise, warmer crowd bed
-      data[i] = last * 3.5;
+      last = last * 0.982 + white * 0.018;
+      data[i] = white * (1 - warmth) * 0.7 + last * warmth * 4.2;
     }
     return buffer;
+  }
+
+  function applyMasterLevel(immediate = false) {
+    if (!master || !ctx) {
+      return;
+    }
+    const target = muted ? 0 : MASTER_LEVEL;
+    if (immediate) {
+      master.gain.setValueAtTime(target, ctx.currentTime);
+    } else {
+      // Short ramp so muting/unmuting never clicks.
+      master.gain.setTargetAtTime(target, ctx.currentTime, 0.04);
+    }
+  }
+
+  function loadSamples() {
+    if (samplesRequested || !ctx) {
+      return;
+    }
+    samplesRequested = true;
+    for (const [name, url] of Object.entries(clipUrls || {})) {
+      if (!url || !(name in samples)) {
+        continue;
+      }
+      fetch(url)
+        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`audio ${res.status}`))))
+        .then((data) => ctx.decodeAudioData(data))
+        .then((decoded) => {
+          samples[name] = decoded;
+          if (name === "crowd") {
+            startCrowdBed();
+          }
+        })
+        .catch(() => {
+          // Keep the synthesized fallback for this effect.
+        });
+    }
+  }
+
+  function startCrowdBed() {
+    // Once the recorded arena loop decodes, fade it in and duck the synthesized
+    // voice bands to a faint underlay. setCrowdLevel keeps driving overall level.
+    if (crowdBedStarted || !ctx || !samples.crowd || !sampleCrowdGain) {
+      return;
+    }
+    crowdBedStarted = true;
+    const bed = ctx.createBufferSource();
+    bed.buffer = samples.crowd;
+    bed.loop = true;
+    bed.connect(sampleCrowdGain);
+    bed.start();
+    const now = ctx.currentTime;
+    sampleCrowdGain.gain.setTargetAtTime(1.8, now, 0.8);
+    synthCrowdGain?.gain.setTargetAtTime(0.14, now, 0.8);
+  }
+
+  // One-shot playback of a decoded clip. Slight rate jitter per call keeps
+  // repeated blocks/roars from sounding like a copy-pasted loop.
+  function playSample(buffer, { gain = 1, rate = 1, offset = 0, duration = null, fadeOut = 0 } = {}) {
+    if (!buffer || !ensure()) {
+      return;
+    }
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(gain, 0.0002), now);
+    src.connect(g).connect(master);
+    const startOffset = buffer.duration > 0 ? offset % buffer.duration : 0;
+    src.start(now, Math.max(0, startOffset));
+    if (duration != null) {
+      if (fadeOut > 0) {
+        g.gain.setValueAtTime(Math.max(gain, 0.0002), now + Math.max(0, duration - fadeOut));
+        g.gain.exponentialRampToValueAtTime(0.0006, now + duration);
+      }
+      src.stop(now + duration + 0.02);
+    }
   }
 
   function ensure() {
@@ -4807,22 +4959,64 @@ function createArenaAudio() {
         return false;
       }
       master = ctx.createGain();
-      master.gain.value = 0.85;
-      master.connect(ctx.destination);
-      noiseBuffer = makeNoiseBuffer();
-      // Continuous crowd murmur: looping band-passed noise whose level tracks
-      // the match tension (set each frame via setCrowdLevel).
-      const bed = ctx.createBufferSource();
-      bed.buffer = noiseBuffer;
-      bed.loop = true;
-      const bedFilter = ctx.createBiquadFilter();
-      bedFilter.type = "bandpass";
-      bedFilter.frequency.value = 600;
-      bedFilter.Q.value = 0.7;
+      master.gain.value = muted ? 0 : MASTER_LEVEL;
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.18;
+      master.connect(compressor).connect(ctx.destination);
+      noiseBuffer = makeNoiseBuffer(2, 0.16);
+      crowdBuffer = makeNoiseBuffer(5, 0.86);
+
+      // crowdGain is the overall crowd level (driven by setCrowdLevel). Two beds
+      // feed it: the synthesized voice bands below (always present, the offline
+      // fallback) and the recorded arena loop, which fades in via startCrowdBed()
+      // once decoded and ducks the synth bands to a faint underlay.
       crowdGain = ctx.createGain();
       crowdGain.gain.value = 0.0001;
-      bed.connect(bedFilter).connect(crowdGain).connect(master);
-      bed.start();
+      crowdGain.connect(master);
+      synthCrowdGain = ctx.createGain();
+      synthCrowdGain.gain.value = 1;
+      synthCrowdGain.connect(crowdGain);
+      sampleCrowdGain = ctx.createGain();
+      sampleCrowdGain.gain.value = 0.0001;
+      sampleCrowdGain.connect(crowdGain);
+
+      // Layer several differently paced vocal-frequency bands. Their slow,
+      // unsynchronised swells read as many distant voices rather than wind or
+      // a single static noise loop.
+      [
+        { freq: 190, q: 0.55, gain: 0.62, rate: 0.87, lfo: 0.13, depth: 0.13 },
+        { freq: 430, q: 0.72, gain: 0.42, rate: 1.04, lfo: 0.19, depth: 0.1 },
+        { freq: 880, q: 0.8, gain: 0.2, rate: 1.19, lfo: 0.27, depth: 0.055 },
+      ].forEach((voiceBand) => {
+        const bed = ctx.createBufferSource();
+        bed.buffer = crowdBuffer;
+        bed.loop = true;
+        bed.playbackRate.value = voiceBand.rate;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.value = voiceBand.freq;
+        filter.Q.value = voiceBand.q;
+        const bandGain = ctx.createGain();
+        bandGain.gain.value = voiceBand.gain;
+        const lfo = ctx.createOscillator();
+        lfo.type = "sine";
+        lfo.frequency.value = voiceBand.lfo;
+        const lfoDepth = ctx.createGain();
+        lfoDepth.gain.value = voiceBand.depth;
+        lfo.connect(lfoDepth).connect(bandGain.gain);
+        bed.connect(filter).connect(bandGain).connect(synthCrowdGain);
+        bed.start();
+        lfo.start();
+      });
+
+      // Kick off recorded-clip decoding and, if the crowd loop is already
+      // available, swap it in for the synthesized bed.
+      loadSamples();
+      startCrowdBed();
     }
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => {});
@@ -4870,23 +5064,46 @@ function createArenaAudio() {
     get enabled() {
       return enabled;
     },
+    get muted() {
+      return muted;
+    },
+    // Enable/disable all arena sound. Works before the context exists (the flag
+    // is applied when it is created) and ramps to avoid clicks once it does.
+    setMuted(next) {
+      muted = Boolean(next);
+      applyMasterLevel();
+      return muted;
+    },
     resume() {
       gestureSeen = true;
       ensure();
     },
     clash(strength = 1) {
+      // Recorded steel-on-steel block when the clip is loaded; a small random
+      // pitch/gain jitter keeps rapid parries from sounding identical. Falls back
+      // to the synthesized clash below when the sample is unavailable.
+      if (samples.block) {
+        playSample(samples.block, {
+          gain: clamp(strength, 0.35, 1.1) * 0.85,
+          rate: 0.94 + Math.random() * 0.12,
+        });
+        return;
+      }
       const pitch = 0.96 + Math.random() * 0.08;
-      // Dry sword-on-shield contact: a short broadband strike followed by
-      // several quiet, inharmonic metal resonances. Avoid square waves here;
-      // their strong odd harmonics made a successful block sound like a beep.
-      burst({ type: "noise", dur: 0.07, gain: 0.15 * strength, filter: { type: "bandpass", freq: 2850 * pitch, q: 1.15 } });
-      burst({ type: "triangle", freq: 1080 * pitch, dur: 0.14, gain: 0.05 * strength, sweep: 0.62, filter: { type: "highpass", freq: 620 } });
-      burst({ type: "sine", freq: 1730 * pitch, dur: 0.095, gain: 0.028 * strength, sweep: 0.74, filter: { type: "highpass", freq: 920 } });
-      burst({ type: "sine", freq: 310 * pitch, dur: 0.065, gain: 0.035 * strength, sweep: 0.55, filter: { type: "lowpass", freq: 520 } });
+      // Sword on shield: a dry scrape/strike plus short, inharmonic metal
+      // resonances. Keeping every layer brief avoids a bell or arcade beep.
+      burst({ type: "noise", dur: 0.038, gain: 0.2 * strength, filter: { type: "bandpass", freq: 3400 * pitch, q: 0.75 } });
+      burst({ type: "noise", dur: 0.065, gain: 0.09 * strength, filter: { type: "bandpass", freq: 460 * pitch, q: 0.65 } });
+      burst({ type: "triangle", freq: 620 * pitch, dur: 0.1, gain: 0.045 * strength, sweep: 0.72, filter: { type: "highpass", freq: 360 } });
+      burst({ type: "sine", freq: 970 * pitch, dur: 0.075, gain: 0.025 * strength, sweep: 0.78, filter: { type: "highpass", freq: 560 } });
     },
     thud(strength = 1) {
-      burst({ type: "sine", freq: 150, dur: 0.22, gain: 0.5 * strength, sweep: 0.35 });
-      burst({ type: "noise", dur: 0.14, gain: 0.16 * strength, filter: { type: "lowpass", freq: 420 } });
+      const pitch = 0.94 + Math.random() * 0.1;
+      // Body contact: mostly low, filtered transients with a quiet chest thump.
+      // This replaces the long 150 Hz oscillator that sounded like a cartoon boing.
+      burst({ type: "noise", dur: 0.085, gain: 0.24 * strength, filter: { type: "lowpass", freq: 760 * pitch } });
+      burst({ type: "noise", dur: 0.045, gain: 0.075 * strength, filter: { type: "bandpass", freq: 1550 * pitch, q: 0.7 } });
+      burst({ type: "sine", freq: 82 * pitch, dur: 0.13, gain: 0.13 * strength, sweep: 0.58, filter: { type: "lowpass", freq: 180 } });
     },
     hit(strength = 1) {
       burst({ type: "sine", freq: 240, dur: 0.12, gain: 0.26 * strength, sweep: 0.45 });
@@ -4897,6 +5114,19 @@ function createArenaAudio() {
     },
     roar() {
       if (!ensure()) {
+        return;
+      }
+      // Big recorded crowd reaction on a knockout, started from a random offset
+      // and layered over the swelling ambient bed. Synth roar is the fallback.
+      if (samples.crowd) {
+        const headroom = Math.max(0, samples.crowd.duration - 3);
+        playSample(samples.crowd, {
+          gain: 0.9,
+          rate: 0.99 + Math.random() * 0.03,
+          offset: Math.random() * headroom,
+          duration: 2.8,
+          fadeOut: 1.7,
+        });
         return;
       }
       const now = ctx.currentTime;
@@ -4920,8 +5150,8 @@ function createArenaAudio() {
       if (!crowdGain || !ctx) {
         return;
       }
-      const target = clamp(0.012 + level * 0.045, 0, 0.11);
-      crowdGain.gain.setTargetAtTime(target, ctx.currentTime, 0.4);
+      const target = clamp(0.022 + level * 0.052, 0.012, 0.13);
+      crowdGain.gain.setTargetAtTime(target, ctx.currentTime, 0.65);
     },
   };
 }
@@ -6007,7 +6237,7 @@ function createFighter({ accentColor, armorColor, side, shieldType }) {
     // Reference-style human foot (mirrors the GLTF rig in
     // scripts/generate_assets.mjs): a single long, thin, FLAT sandal built
     // long-along local +x, then yawed by footShape so heel->toe reads across the
-    // screen in profile toward the opponent — instead of the old chunky block
+    // screen in profile toward the opponent, instead of the old chunky block
     // that foreshortened into a horse-hoof stub. The -0.9 yaw cancels the ~0.9rad
     // cumulative body turn of the 3/4 stance (see generate_assets.mjs for the
     // measured derivation); this fallback only flashes before the GLTF loads, so
@@ -6797,7 +7027,7 @@ function clampShieldArmPose(node) {
   node.rotation.y = clamp(node.rotation.y, 0.02, 1.05);
   // cap the cross-body sweep so the shield can never be carried past the
   // chest midline into the torso (block drives max the z channel, and 0.28
-  // still pressed the rim into the pecs — measured on the held-block pose)
+  // still pressed the rim into the pecs, measured on the held-block pose)
   node.rotation.z = clamp(node.rotation.z, -1.0, 0.12);
 }
 
@@ -6860,7 +7090,7 @@ function applyFighterVariant(root, { accentColor, armorColor, shieldType, side }
 
     if (child.name.includes("Greave")) {
       // Bronze ocrea (shin guard) instead of the generic mirror-chrome armor
-      // treatment — greaves are cast/worked bronze, not polished plate.
+      // treatment, greaves are cast/worked bronze, not polished plate.
       material.color.setHex(0x9c6f38);
       if ("metalness" in material) {
         material.metalness = 0.72;
@@ -7275,7 +7505,7 @@ function buildImperialBoxFromAsset() {
       }
       child.material.needsUpdate = true;
     }
-    // plain deep crimson canvas — patterned maps at this scale read as
+    // plain deep crimson canvas, patterned maps at this scale read as
     // stains rather than weave
     if (child.material?.name?.includes("mat_royal_cloth") || child.material?.name?.includes("royal")) {
       child.material.color.setHex(0x6e211a);
@@ -7523,7 +7753,7 @@ function buildImperialBoxFromAsset() {
   }
 
   // Emperor's verdict: a purpose-built right arm that stays hidden through the
-  // bout and swings out over the arena on a knockout — thumb turned up (the
+  // bout and swings out over the arena on a knockout, thumb turned up (the
   // victor is honored) or down. Built as its own limb so the gesture reads
   // cleanly regardless of the source rig's resting pose.
   const emperorRestArm = namedNode(emperorBody, "emperorArmRight");
@@ -7697,7 +7927,7 @@ function buildImperialBoxFromAsset() {
   // Throne torches: two gold stands standing on the loggia floor either side
   // of the emperor, so the flames frame him instead of floating beside the box
   // (placed in the box's own local frame, so orientation-safe). Static
-  // billboards — no per-frame cost.
+  // billboards, no per-frame cost.
   const boxFlameTex = createRadialTexture({
     innerColor: "rgba(255, 200, 120, 0.95)",
     outerColor: "rgba(255, 110, 24, 0)",
@@ -7841,7 +8071,7 @@ function buildHeroGates() {
   return gates;
 }
 
-async function enhanceVisualsWithAssets(players, sceneObjects) {
+async function enhanceVisualsWithAssets(players, sceneObjects, { fightersOnly = false } = {}) {
   try {
     if (preloadedAssetManifest) {
       sceneAssets.manifest = preloadedAssetManifest;
@@ -7885,14 +8115,17 @@ async function enhanceVisualsWithAssets(players, sceneObjects) {
     sceneAssets.textures.metalNormal = proceduralTextures.metalNormal;
     sceneAssets.textures.metalRough = proceduralTextures.metalRough;
 
-    const [fighterTemplate, imperialBoxTemplate, arenaGateTemplate] = await Promise.all([
-      gltfLoader.loadAsync(sceneAssets.manifest.fighters.base),
-      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.imperialBox),
-      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.arenaGate),
-    ]);
+    const fighterLoadResult = detailedFighterTemplatePromise
+      ? await detailedFighterTemplatePromise
+      : {
+          asset: await gltfLoader.loadAsync(sceneAssets.manifest.fighters.base),
+          error: null,
+        };
+    if (fighterLoadResult.error || !fighterLoadResult.asset) {
+      throw fighterLoadResult.error ?? new Error("Detailed fighter model was empty.");
+    }
+    const fighterTemplate = fighterLoadResult.asset;
     sceneAssets.fighterTemplate = fighterTemplate;
-    sceneAssets.imperialBoxTemplate = imperialBoxTemplate;
-    sceneAssets.arenaGateTemplate = arenaGateTemplate;
 
     const upgradedFighters = [
       createAssetBackedFighter({
@@ -7911,6 +8144,20 @@ async function enhanceVisualsWithAssets(players, sceneObjects) {
     swapPlayerFighter(players[0], upgradedFighters[0]);
     swapPlayerFighter(players[1], upgradedFighters[1]);
 
+    // Compact devices still use the complete anatomical fighter model. Only
+    // decorative arena props are skipped to keep mobile parsing and GPU work
+    // under control without ever exposing the primitive oval placeholders.
+    if (fightersOnly) {
+      return true;
+    }
+
+    const [imperialBoxTemplate, arenaGateTemplate] = await Promise.all([
+      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.imperialBox),
+      gltfLoader.loadAsync(sceneAssets.manifest.heroProps.arenaGate),
+    ]);
+    sceneAssets.imperialBoxTemplate = imperialBoxTemplate;
+    sceneAssets.arenaGateTemplate = arenaGateTemplate;
+
     arenaRoot.remove(sceneObjects.imperialBox.group);
     disposeObjectTree(sceneObjects.imperialBox.group);
     sceneObjects.imperialBox = buildImperialBoxFromAsset();
@@ -7925,7 +8172,7 @@ async function enhanceVisualsWithAssets(players, sceneObjects) {
     }
     return true;
   } catch (error) {
-    console.warn("Visual asset upgrade failed, using procedural fallback.", error);
+    console.error("Detailed gladiator assets failed to load.", error);
     return false;
   }
 }
@@ -9486,7 +9733,7 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
     }
     // Foot leveling: the staggered guard stance leaves the rear (left) foot
     // persistently pitched toe-down (measured heel->toe world.y ~ -0.41, never
-    // flatter than -0.18) — reading as a hoof/tip-toe. A negative rotation.x
+    // flatter than -0.18), reading as a hoof/tip-toe. A negative rotation.x
     // raises the toe, so bias each foot back toward flat here. This is the same
     // node channel the clips/overlays use, so it mirrors correctly for p2. Kept
     // gentle so an actual walk step's heel-toe roll still reads.
@@ -9498,8 +9745,8 @@ function applyFighterMotionOverlay(player, opponent, elapsed, dt) {
     }
 
     // Idle life: subtle breathing + weight-shift layered on the settled clip
-    // pose. Applied here — post-capture, identically to the guard/attack drives
-    // above — so restoreFighterClipPose zeroes it out next frame and nothing
+    // pose. Applied here, post-capture, identically to the guard/attack drives
+    // above, so restoreFighterClipPose zeroes it out next frame and nothing
     // compounds through a frozen action (no kneeling regression). idleLife damps
     // to 0 the instant the fighter acts, so it never fights an action animation.
     const idleActive =
@@ -9589,9 +9836,25 @@ const sunShadowStretch = clamp(
 const terrain = buildTerrain();
 const footShadows = terrain.footShadows;
 const arenaShell = buildArenaShell();
+
+if (IS_CONSTRAINED_DEVICE) {
+  // Paint the lit arena shell immediately. The remaining decorative layers
+  // can populate after the first frame without keeping a phone behind a
+  // full-screen loading card.
+  if (mobileFirstPaintGroup) {
+    scene.remove(mobileFirstPaintGroup);
+    disposeObjectTree(mobileFirstPaintGroup);
+    mobileFirstPaintGroup = null;
+  }
+  renderer.render(scene, camera);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+}
+
 buildArchRow({ count: 56, radiusX: 31.6, radiusZ: 23.7, y: 3.05, postHeight: 4.4, archWidth: 2.05, depth: 1.1 });
-buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
-buildArchRow({ count: 68, radiusX: 31.2, radiusZ: 23.2, y: 13.1, postHeight: 3.3, archWidth: 1.72, depth: 0.92 });
+if (!IS_CONSTRAINED_DEVICE) {
+  buildArchRow({ count: 64, radiusX: 29.7, radiusZ: 21.9, y: 8.2, postHeight: 3.2, archWidth: 1.7, depth: 0.92 });
+  buildArchRow({ count: 68, radiusX: 31.2, radiusZ: 23.2, y: 13.1, postHeight: 3.3, archWidth: 1.72, depth: 0.92 });
+}
 let imperialBox = buildImperialBox();
 const sails = buildVelarium();
 const banners = buildBanners();
@@ -9611,11 +9874,51 @@ const sandMarks = buildSandMarks();
 const koBloodPool = buildKoBloodPool();
 const thrownPetals = buildThrownPetals();
 const damagePopups = buildDamagePopups();
-const arenaAudio = createArenaAudio();
+const arenaAudio = createArenaAudio(appConfig.audioClips);
 // WebAudio can only start after a user gesture; resume on the first interaction.
 for (const evt of ["pointerdown", "keydown", "touchstart"]) {
   window.addEventListener(evt, () => arenaAudio.resume(), { passive: true });
 }
+
+// Sound on/off control. The choice persists across reloads. Browsers block audio
+// until a gesture, so leaving it "on" only becomes audible after the first click.
+const SOUND_MUTED_KEY = "maximus.soundMuted";
+const soundToggleEl = document.querySelector("#soundToggle");
+
+function readStoredSoundMuted() {
+  try {
+    return window.localStorage?.getItem(SOUND_MUTED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function applySoundMuted(mutedState, { persist = true } = {}) {
+  arenaAudio.setMuted(mutedState);
+  if (soundToggleEl) {
+    soundToggleEl.classList.toggle("is-muted", mutedState);
+    soundToggleEl.setAttribute("aria-pressed", mutedState ? "true" : "false");
+    const label = mutedState ? "Enable arena sound" : "Mute arena sound";
+    soundToggleEl.setAttribute("aria-label", label);
+    soundToggleEl.setAttribute("title", label);
+    const icon = soundToggleEl.querySelector(".sound-toggle-icon");
+    if (icon) {
+      icon.textContent = mutedState ? "🔇" : "🔊";
+    }
+  }
+  if (persist) {
+    try {
+      window.localStorage?.setItem(SOUND_MUTED_KEY, String(mutedState));
+    } catch {
+      // Non-essential preference; ignore private-mode/storage failures.
+    }
+  }
+}
+
+applySoundMuted(readStoredSoundMuted(), { persist: false });
+soundToggleEl?.addEventListener("click", () => {
+  applySoundMuted(!arenaAudio.muted);
+});
 const sceneObjects = {
   terrain,
   arenaShell,
@@ -9694,7 +9997,7 @@ function syncControllerLabels() {
   syncPlanReadout(players[1], p2PlanTextEl, p2ReadTextEl);
 }
 
-function resetMatch({ startFight = matchState.assetsReady || matchState.assetStatus === "fallback" } = {}) {
+function resetMatch({ startFight = matchState.assetsReady } = {}) {
   matchState.isOver = false;
   matchState.winner = null;
   matchState.winnerId = null;
@@ -9937,7 +10240,7 @@ function updateAmbient(dt, elapsed) {
       const koBounce = koStand > 0
         ? koStand * (0.62 + 0.38 * Math.max(0, Math.sin(elapsed * 6.5 + person.phase * 1.3)))
         : 0;
-      // Seated spectators lurch to their feet — rise off the bench and stretch
+      // Seated spectators lurch to their feet, rise off the bench and stretch
       // toward standing height for the duration of the surge.
       const koStandUp = person.seated ? koStand : 0;
 
@@ -10800,7 +11103,7 @@ hypeButton.addEventListener("click", () => {
 });
 
 restartButton.addEventListener("click", () => {
-  resetMatch({ startFight: matchState.assetsReady || matchState.assetStatus === "fallback" });
+  resetMatch({ startFight: matchState.assetsReady });
 });
 
 window.addEventListener("resize", onResize);
@@ -10812,17 +11115,59 @@ if (document.fonts?.load) {
 }
 
 function hideLoadingOverlay() {
+  if (!loadingOverlayEl?.classList.contains("is-hidden")) {
+    performance.mark?.("maximus-content-visible");
+  }
   loadingOverlayEl?.classList.add("is-hidden");
   loadingOverlayEl?.setAttribute("aria-hidden", "true");
 }
 
+function showDetailedFighterLoadError() {
+  if (!loadingOverlayEl) {
+    return;
+  }
+
+  const title = loadingOverlayEl.querySelector(".loading-title");
+  const subtitle = loadingOverlayEl.querySelector(".loading-subtitle");
+  if (title) {
+    title.textContent = "Gladiators Couldn't Load";
+  }
+  if (subtitle) {
+    subtitle.textContent = "Reload to retry the detailed fighter models";
+  }
+  loadingOverlayEl.classList.remove("is-hidden");
+  loadingOverlayEl.classList.add("is-error");
+  loadingOverlayEl.setAttribute("aria-hidden", "false");
+}
+
 async function prepareVisualsAndStartFight() {
   resetMatch({ startFight: false });
-  const upgraded = await enhanceVisualsWithAssets(players, sceneObjects);
-  matchState.assetsReady = upgraded;
-  matchState.assetStatus = upgraded ? "ready" : "fallback";
-  resetMatch({ startFight: true });
+
+  // The arena shell can paint immediately, but the primitive construction
+  // meshes must never be presented as the fighters. Keep them hidden until
+  // the full anatomical gladiator model has loaded and replaced both roots.
+  players.forEach((player) => {
+    player.fighter.root.visible = false;
+  });
+  matchState.assetsReady = false;
+  matchState.assetStatus = "loading";
   hideLoadingOverlay();
+
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+
+  const upgraded = await enhanceVisualsWithAssets(players, sceneObjects, {
+    fightersOnly: IS_CONSTRAINED_DEVICE,
+  });
+  matchState.assetsReady = upgraded;
+  matchState.assetStatus = upgraded ? "ready" : "error";
+  if (upgraded) {
+    resetMatch({ startFight: true });
+    return;
+  }
+
+  showDetailedFighterLoadError();
 }
 
 void prepareVisualsAndStartFight();

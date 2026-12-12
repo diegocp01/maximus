@@ -2,6 +2,23 @@
 
 Roman Colosseum duel demo built with Flask and Three.js, now running as an AI-versus-AI arena match.
 
+## Updating AI Academy
+
+Make game changes here. AI Academy serves a snapshot under `apps/gladiator`.
+After merging a Maximus PR, run these commands from a Maximus checkout on `main`
+with the website on a fresh branch from its own `main`.
+
+```bash
+git pull --ff-only origin main
+python3 scripts/sync_academy.py /path/to/gptaiacademy_com
+python3 scripts/sync_academy.py /path/to/gptaiacademy_com --check
+```
+
+Review the website diff, run the Gladiator mount tests, then submit the website
+PR with the printed Maximus commit ID. The command never pushes or deploys.
+The website owns its Flask mount and bundled Three.js files. When upgrading
+Three.js, refresh that bundle too. Local settings and match history stay separate.
+
 ## Quick Start
 
 ### 1. Create and activate a Python virtual environment
@@ -26,7 +43,7 @@ npm install
 
 ### 4. Optional: fill in `.env`
 
-The app is recordable without API keys: missing-key fighters automatically use the local fallback controller. Add real API keys only when you want live model decisions. The app reads `/Users/diegocabezas_macbook_m1/Downloads/code_projects_mac/maximus/.env` on startup.
+The app is recordable without API keys: missing-key fighters automatically use the local fallback controller. Add real API keys only when you want live model decisions. The app reads `the local `.env` file` on startup.
 
 ```bash
 cp .env.example .env
@@ -117,8 +134,9 @@ npm run check:visual          # defaults to port 5098
 - Gust-coupled ambient dust convection and volumetric light-shaft flicker.
 - Cinematic grade pass after tone mapping: animated film grain (shadow-weighted), photographic vignette, subtle lens chromatic aberration, and a gentle filmic S-curve.
 - Combat feel: hit-stop, KO slow-motion with camera orbit, hurt flash, floating damage popups (`-9`, `BLOCKED`, `MISS`, `K.O.!`), handheld camera sway and FOV punch-in on impacts.
+- Arena audio: a procedural WebAudio engine (crowd ambience, clashes, thuds, swings, and a KO roar — no asset files) layered with recorded samples for the crowd bed/roar and steel-on-steel blocks, falling back to synthesis when a clip can't load. A 🔊 toggle in the arena corner enables/disables all sound and remembers the choice; audio only starts after the first interaction (browser autoplay policy).
 - HUD: Cinzel/Inter typography, delayed-damage ghost health bars, low-health pulse, FIGHT intro flash, and a cinematic winner overlay.
-- Live-source indicator: each fighter's model line shows `• live` while real API decisions drive it, flips to a pulsing red `API DOWN — local fallback driving` (with a red panel border) the moment a call fails, and recovers automatically when live calls resume. Test mode shows `test mode — no API calls`; a missing key shows `LOCAL FALLBACK — no API key`.
+- Live-source indicator: each fighter's model line shows `• live` while real API decisions drive it, flips to a pulsing red `API DOWN, local fallback driving` (with a red panel border) the moment a call fails, and recovers automatically when live calls resume. Test mode shows `test mode, no API calls`; a missing key shows `LOCAL FALLBACK, no API key`.
 - `SCENE_QUALITY_PRESET` supports `balanced` (default, locked to 60fps) and `cinematic` (denser crowd/dust, stronger bloom, plus half-resolution GTAO ambient occlusion — expect ~45fps on integrated GPUs).
 
 ## Notes

@@ -148,6 +148,8 @@ select {
     radial-gradient(circle at 50% 38%, rgba(231, 171, 88, 0.16), transparent 24%),
     linear-gradient(180deg, rgba(74, 42, 24, 0.88), rgba(16, 9, 6, 0.92));
   opacity: 1;
+  will-change: opacity;
+  animation: loadingOverlayExit 360ms ease 1.2s forwards;
   transition:
     opacity 420ms ease,
     visibility 420ms ease;
@@ -156,6 +158,13 @@ select {
 .loading-overlay.is-hidden {
   visibility: hidden;
   opacity: 0;
+}
+
+.loading-overlay.is-error {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  animation: none;
 }
 
 .loading-mark {
@@ -223,6 +232,19 @@ select {
 @keyframes loadingSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes loadingOverlayExit {
+  to {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  .loading-overlay {
+    animation-delay: 650ms;
   }
 }
 
@@ -1521,7 +1543,7 @@ select {
 
 
 
-/* ══ Pass 2 — Spectator HUD redesign ════════════════════════════ */
+/* ══ Pass 2, Spectator HUD redesign ════════════════════════════ */
 
 .game-shell {
   min-height: 100svh;
@@ -1553,7 +1575,7 @@ select {
   pointer-events: none;
 }
 
-/* ── Player panels — crisp near-black, gilded, perfect mirrors ── */
+/* ── Player panels, crisp near-black, gilded, perfect mirrors ── */
 .player-panel {
   position: relative;
   width: 100%;
@@ -1625,7 +1647,7 @@ select {
   animation: apiDownPulse 1.1s ease-in-out infinite;
 }
 
-/* ── Health bar — the star element ── */
+/* ── Health bar, the star element ── */
 .health-track {
   position: relative;
   height: 1.32rem;
@@ -1801,6 +1823,74 @@ select {
   box-shadow:
     inset 0 1px 0 rgba(255, 236, 198, 0.14),
     0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+/* ── Sound on/off toggle ── */
+/* Bottom-left corner, mirroring the live-decisions feed at bottom-right. The
+   top corners hold the fighter panels and the center holds the title pill. */
+.sound-toggle {
+  position: absolute;
+  bottom: 1rem;
+  left: 1.1rem;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 1px solid rgba(238, 207, 154, 0.42);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(18, 15, 13, 0.9), rgba(8, 7, 6, 0.84));
+  color: rgba(255, 238, 206, 0.95);
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 198, 0.14),
+    0 10px 26px rgba(0, 0, 0, 0.45);
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 160ms ease;
+}
+
+.sound-toggle-icon {
+  display: block;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.sound-toggle:hover,
+.sound-toggle:focus-visible {
+  border-color: rgba(255, 218, 151, 0.72);
+  background: linear-gradient(180deg, rgba(30, 24, 18, 0.94), rgba(14, 11, 8, 0.9));
+  transform: translateY(-1px);
+}
+
+.sound-toggle:focus-visible {
+  outline: 2px solid rgba(255, 196, 100, 0.55);
+  outline-offset: 2px;
+}
+
+.sound-toggle.is-muted {
+  border-color: rgba(255, 226, 183, 0.24);
+  color: rgba(245, 222, 187, 0.6);
+}
+
+@media (max-width: 760px) {
+  /* On phones the live-decisions feed fills the bottom, so move the sound
+     toggle to the top-left corner, clear of the feed and the fighter names. */
+  .sound-toggle {
+    top: 0.55rem;
+    bottom: auto;
+    left: 0.75rem;
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .sound-toggle-icon {
+    font-size: 1.1rem;
+  }
 }
 
 .sr-only {
@@ -2050,7 +2140,7 @@ select {
   }
 }
 
-/* ── Winner overlay (kicker/title Cinzel, sub Inter — no Cormorant) ── */
+/* ── Winner overlay (kicker/title Cinzel, sub Inter, no Cormorant) ── */
 .winner-kicker {
   margin: 0;
   font-family: "Cinzel", serif;
