@@ -1,0 +1,47 @@
+<svg class="duel-loader" viewBox="0 -30 240 190" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bronze" x2="1" y2=".15">
+      <stop stop-color="#794018"/><stop offset=".24" stop-color="#fed28a"/>
+      <stop offset=".44" stop-color="#fff1b7"/><stop offset=".66" stop-color="#c37a34"/>
+      <stop offset=".88" stop-color="#ffda89"/><stop offset="1" stop-color="#773e1d"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".28" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".26" stop-color="#e9d3ab"/>
+      <stop offset=".45" stop-color="#fffcec"/><stop offset=".69" stop-color="#b8bac1"/>
+      <stop offset=".9" stop-color="#fff2ca"/><stop offset="1" stop-color="#8f755c"/>
+    </linearGradient>
+    <radialGradient id="flash">
+      <stop stop-color="#fff9d3"/><stop offset=".16" stop-color="#ffc558" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#ff7011" stop-opacity="0"/>
+    </radialGradient>
+    <g id="gladius">
+      <path d="M0-139 -9-111Q-6-62-9-6H9Q6-62 9-111Z" fill="url(#edge)" stroke="#ffefd4" stroke-width=".8"/>
+      <path d="M0-137 6.7-110Q4-61 6.8-6H0Z" fill="#463735" opacity=".68"/>
+      <path d="M0-132V-7M-6-110Q-3-56-6-6" stroke="#fffbe6" stroke-width=".8"/>
+      <path d="M0-49 2-37 0-29 -2-37Z M-1-25H1L0-15Z" fill="#a87336"/>
+      <path d="M-5 2H5L4 29H-4Z" fill="currentColor" stroke="#35190e" stroke-width="2"/>
+      <path d="m-5 9 10-4m-10 9 10-4m-10 9 10-4m-10 9 10-4m-10 9 10-4" stroke="#ffe590" stroke-opacity=".6"/>
+      <path d="M-17-8H17Q17 0 7 4H-7Q-17 0-17-8ZM-7 26H7V30H-7Z" fill="url(#bronze)" stroke="#754022"/>
+      <path d="M-17-6H17M-12-3H12" stroke="#6c371f" stroke-width="1.6"/>
+      <circle cy="-2" r="5" fill="currentColor" stroke="url(#bronze)" stroke-width="2"/>
+      <circle cy="-2" r="1.6" fill="#fff0b1"/>
+      <circle cy="36" r="9" fill="url(#bronze)" stroke="#6d3817"/>
+      <circle cy="36" r="5.5" fill="currentColor" stroke="#683519"/>
+      <path d="M0 31 1.3 35 5 36 1.3 37 0 41 -1.3 37 -5 36 -1.3 35Z" fill="#ffe3a2"/>
+    </g>
+  </defs>
+  <g transform="translate(176 112)" color="#dd6a32">
+    <g class="sword sword-right"><use href="#gladius"/></g>
+  </g>
+  <g transform="translate(64 112)" color="#faf4e4">
+    <g class="sword sword-left"><use href="#gladius"/></g>
+  </g>
+  <g transform="translate(120 56)">
+    <g class="sparks">
+      <circle r="36" fill="url(#flash)"/>
+      <path d="M-45 0 -3-2 0-26 3-2 45 0 3 2 0 22 -3 2Z" fill="#fff8c8"/>
+      <path d="m-31-9-18-7m19 25-10 4m5-41-6-6m22 47-7 10m10-48-5-13M18-14l13-11m-2 14 19-7m-21 32 14 10m-24-53 4-12M6 28l3 14" stroke="#ffc561" stroke-width="2" stroke-linecap="round"/>
+      <path d="m-53 5-6 1m31-24-5-3m27-5-2-6m66 35 7-1m-28 11 6 2m-60 14-3 7" stroke="#fff8c8" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

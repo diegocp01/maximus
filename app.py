@@ -21,7 +21,15 @@ THREE_ROOT = BASE_DIR / "node_modules" / "three"
 ENV_FILE = BASE_DIR / ".env"
 DEFAULT_FIGHT_HISTORY_PATH = BASE_DIR / "data" / "fight_history.json"
 ET_ZONE = ZoneInfo("America/New_York")
-ALLOWED_ACTIONS = ("left", "right", "attack", "block", "idle")
+ALLOWED_ACTIONS = (
+    "attack", "thrust_high", "thrust_low", "thrust_arm", "quick_jab", "lunge",
+    "slash_high", "slash_body", "slash_low", "slash_arm", "overhead", "guard_break",
+    "riposte", "counter_cut", "counter_low", "feint_high", "feint_low",
+    "block", "guard_high", "guard_low", "guard_inside", "guard_outside", "parry_left", "parry_right",
+    "advance", "retreat", "circle_left", "circle_right", "angle_left", "angle_right",
+    "dodge_left", "dodge_right", "backstep", "duck", "recover", "regrip", "idle", "left", "right",
+)
+TRIGGERS = ("none", "attacked", "guarded", "miss", "counter", "near", "far", "tired", "off_balance", "after")
 TACTICAL_INTENTS = (
     "pressure",
     "close_range",
@@ -37,6 +45,8 @@ ACTION_SCHEMA = {
     "type": "object",
     "properties": {
         "action": {"type": "string", "enum": list(ALLOWED_ACTIONS)},
+        "when": {"type": "string", "enum": list(TRIGGERS)},
+        "then": {"type": "string", "enum": list(ALLOWED_ACTIONS)},
         "intent": {"type": "string", "enum": list(TACTICAL_INTENTS)},
         "predictedOpponentAction": {"type": "string", "enum": list(ALLOWED_ACTIONS)},
         "predictionConfidence": {"type": "number", "minimum": 0, "maximum": 1},
@@ -45,6 +55,8 @@ ACTION_SCHEMA = {
     },
     "required": [
         "action",
+        "when",
+        "then",
         "intent",
         "predictedOpponentAction",
         "predictionConfidence",
@@ -55,8 +67,8 @@ ACTION_SCHEMA = {
 }
 TEST_MODE = any(argument == "-test" for argument in sys.argv[1:])
 TEST_OPENING_BOOK = {
-    "p1": ["right", "right", "attack", "left", "block", "attack", "right", "attack", "block", "attack"],
-    "p2": ["left", "block", "left", "attack", "attack", "right", "block", "attack", "left", "attack"],
+    "p1": ["advance", "feint_high", "thrust_low", "circle_left", "guard_high", "riposte", "angle_right", "slash_body", "block", "lunge"],
+    "p2": ["circle_right", "guard_high", "guard_high", "backstep", "slash_high", "parry_left", "advance", "attack", "circle_right", "guard_low"],
 }
 
 
@@ -152,11 +164,8 @@ app = Flask(
     static_folder=str(BASE_DIR / "static"),
 )
 
-# Serve static assets with no caching. This is a local dev demo where the 3D
-# models and app.js are regenerated frequently; Flask's default 12-hour cache
-# on static files makes the browser keep loading a stale gladiator model (the
-# GLTF is fetched by an XHR that even a hard-refresh may satisfy from cache).
-# No-store guarantees every reload picks up freshly generated assets.
+# Revalidate on every page load. Unchanged assets return a 304 while a
+# rebuilt model or shader is immediately visible at its existing URL.
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 
@@ -179,29 +188,6 @@ def build_asset_version() -> str:
 
 
 ASSET_VERSION = build_asset_version()
-
-
-@app.after_request
-def _disable_static_cache(response):
-    if request.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-    return response
-
-
-def read_three_version() -> str:
-    package_json = THREE_ROOT / "package.json"
-    if not package_json.exists():
-        return "unavailable"
-
-    try:
-        payload = json.loads(package_json.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return "unavailable"
-
-    version = payload.get("version")
-    return version if isinstance(version, str) else "unavailable"
 
 
 def read_int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -265,15 +251,15 @@ def build_client_config() -> dict[str, Any]:
     return {
         "decisionIntervalMs": read_int_env("AI_DECISION_INTERVAL_MS", 450, minimum=250, maximum=4000),
         "fighters": fighters,
+        "decisionTimeoutMs": 1000 * read_int_env("AI_REQUEST_TIMEOUT_SEC", 5, minimum=4, maximum=60),
         "allowedActions": list(ALLOWED_ACTIONS),
         "assetManifestUrl": f"/static/assets/manifest.json?v={ASSET_VERSION}",
-        # Recorded sound effects layered over the procedural WebAudio engine.
-        # Absolute "/static/..." paths so the mounted site can rewrite them to
-        # "/gladiator/static/..."; the arena falls back to synthesis if a clip
-        # fails to load (offline, headless, or blocked).
+        # The Academy mount rewrites these absolute URLs. Each audio file packs
+        # multiple cues, decoded only after the first unmuted gesture.
         "audioClips": {
-            "block": f"/static/assets/audio/block.mp3?v={ASSET_VERSION}",
+            "combat": f"/static/assets/audio/combat.mp3?v={ASSET_VERSION}",
             "crowd": f"/static/assets/audio/crowd.mp3?v={ASSET_VERSION}",
+            "tension": f"/static/assets/audio/tension.mp3?v={ASSET_VERSION}",
         },
         "sceneQualityPreset": os.getenv("SCENE_QUALITY_PRESET", "balanced").strip() or "balanced",
         "fallbackEnabled": True,
@@ -305,30 +291,25 @@ def build_matchup_title(config: dict[str, Any]) -> str:
 
 def build_state_prompt(state: dict[str, Any]) -> str:
     return (
-        "You are a gladiator in a packed Roman arena. The crowd came for bold, "
-        "relentless swordplay; passive fighters get jeered and lose the emperor's favor.\n"
-        "Return only JSON matching this shape: "
-        '{"action":"attack","intent":"punish","predictedOpponentAction":"block",'
-        '"predictionConfidence":0.64,"targetRange":3.3,'
-        '"publicNote":"Force the shield, then punish the recovery."}\n'
-        "Allowed actions: left, right, attack, block, idle.\n"
-        "Allowed intents: pressure, close_range, hold_range, bait_whiff, punish, defend, recover.\n"
-        "publicNote is a short declared plan for spectators, not hidden reasoning.\n"
-        "Decision policy, in strict priority order:\n"
-        "1. If self.canAttack is true and distance.horizontal <= attacks.attackRange: attack. "
-        "This is almost always the right choice, even into a raised shield - constant pressure wins.\n"
-        "2. Block only while opponent.attacking is set and opponent.attackProgress < 0.6. "
-        "That is the only moment a shield matters; blocking when nobody is striking is wasted time.\n"
-        "3. If out of range, step toward the opponent: left when distance.signed < 0, right when it is > 0.\n"
-        "4. Never block twice in a row (check self.lastAction and self.consecutiveBlocks). "
-        "Use idle only while your attack cooldown finishes at ideal spacing.\n"
-        "No explanation.\n"
-        f"State:{json.dumps(state, separators=(',', ':'), sort_keys=True)}"
+        "Control one gladiator. Win by reducing the opponent to zero health. Both fighters see the same tick. "
+        "Choose an action and one local reaction (when, then) while the next decision is in flight. "
+        "Use none with idle to skip the reaction. Keep publicNote under ten words, a public plan only. "
+        "Predict their next executed action. Adapt using memory.recent [action,result,seconds ago]. "
+        "Maximum resources 100. Low balance breaks guard, weak grip reduces power, wounded legs slow movement. "
+        "High targets the helmet, low the lead thigh, arm the sword arm. Feints draw guards without contact. "
+        "Lunge reaches ~6, other strikes ~5. Blades can miss and the shield covers only its physical area. "
+        "Counter moves are quicker after blocking or evading. Parry is brief and turns the shield. "
+        "Circle laterally, angle inward, advance or retreat along the duel axis. "
+        "targetRange sets desired spacing between orders (4.3-9). "
+        "Triggers: attacked during windup, guarded against a raised shield, miss after their miss, "
+        "counter in your riposte window, near <5.05, far >5.3, tired under 27 stamina, "
+        "off_balance when opponent balance <38, after on completing your action. "
+        "Return the structured action only. State " + json.dumps(state, separators=(",", ":"))
     )
 
 
 def post_json(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
-    timeout_seconds = read_int_env("AI_REQUEST_TIMEOUT_SEC", 18, minimum=4, maximum=60)
+    timeout_seconds = read_int_env("AI_REQUEST_TIMEOUT_SEC", 5, minimum=4, maximum=60)
     body = json.dumps(payload).encode("utf-8")
     request_obj = Request(
         url,
@@ -344,10 +325,11 @@ def post_json(url: str, headers: dict[str, str], payload: dict[str, Any]) -> dic
         with urlopen(request_obj, timeout=timeout_seconds) as response:
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise AIProviderError(f"{exc.code} {detail[:280]}") from exc
-    except URLError as exc:
-        raise AIProviderError(str(exc.reason)) from exc
+        # Providers may echo part of an invalid API key in their error body.
+        exc.close()
+        raise AIProviderError(f"Provider returned HTTP {exc.code}.") from exc
+    except (URLError, TimeoutError, ConnectionError) as exc:
+        raise AIProviderError(str(exc)) from exc
 
     try:
         parsed = json.loads(raw)
@@ -384,10 +366,6 @@ def normalize_action(candidate: Any) -> str:
     if direct in {"punch", "strike", "sword strike"}:
         return "attack"
 
-    match = re.search(r"\b(left|right|attack|block|idle)\b", direct)
-    if match:
-        return match.group(1)
-
     raise AIProviderError(f"Unsupported action received: {candidate!r}")
 
 
@@ -401,11 +379,11 @@ def clamp_float(value: Any, default: float, minimum: float, maximum: float) -> f
 
 
 def default_intent_for_action(action: str, state: dict[str, Any]) -> str:
-    if action == "attack":
+    if action.startswith(("attack", "thrust", "slash", "quick_", "overhead", "guard_break", "counter", "riposte", "feint", "lunge")):
         return "punish" if state.get("opponent", {}).get("attacking") else "pressure"
-    if action == "block":
+    if action.startswith(("block", "guard_", "parry_")):
         return "defend"
-    if action in {"left", "right"}:
+    if action in {"left", "right", "angle_left", "angle_right", "advance"}:
         return "close_range"
     return "hold_range"
 
@@ -437,7 +415,7 @@ def build_decision_packet(action: str, state: dict[str, Any], raw_packet: dict[s
     else:
         intent = intent.strip().lower()
 
-    ideal_range = safe_number(attacks_state.get("idealSpacing"), 3.3)
+    ideal_range = safe_number(attacks_state.get("idealSpacing"), 4.85)
     current_range = safe_number(distance_state.get("horizontal"), ideal_range)
     target_range = clamp_float(raw_packet.get("targetRange"), ideal_range or current_range, 0, 12)
     confidence = clamp_float(raw_packet.get("predictionConfidence"), 0.5, 0, 1)
@@ -449,8 +427,13 @@ def build_decision_packet(action: str, state: dict[str, Any], raw_packet: dict[s
         "idle": "Hold range and let the cooldown recover.",
     }.get(action, "Keep the exchange controlled.")
 
+    trigger, follow = raw_packet.get("when"), raw_packet.get("then")
+    if trigger not in TRIGGERS or follow not in ALLOWED_ACTIONS:
+        trigger, follow = "none", "idle"
     return {
         "action": action,
+        "when": trigger,
+        "then": follow,
         "intent": intent,
         "predictedOpponentAction": predicted_action,
         "predictionConfidence": round(confidence, 2),
@@ -491,9 +474,9 @@ def extract_openai_text(payload: dict[str, Any]) -> str:
     raise AIProviderError("OpenAI response did not contain text output.")
 
 
-def request_openai_action(profile: ControllerProfile, api_key: str, state: dict[str, Any]) -> dict[str, Any]:
+def openai_action_payload(model: str, state: dict[str, Any], effort: str | None) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "model": current_model(profile),
+        "model": model,
         "input": [
             {
                 "role": "user",
@@ -513,19 +496,52 @@ def request_openai_action(profile: ControllerProfile, api_key: str, state: dict[
                 "schema": ACTION_SCHEMA,
             }
         },
-        "max_output_tokens": 16,
+        "max_output_tokens": 512,
     }
 
-    reasoning_effort = openai_reasoning_effort(profile)
-    if reasoning_effort:
-        payload["reasoning"] = {"effort": reasoning_effort}
+    if effort:
+        payload["reasoning"] = {"effort": effort}
+    return payload
 
+
+def request_openai_action(profile: ControllerProfile, api_key: str, state: dict[str, Any]) -> dict[str, Any]:
     response = post_json(
         OPENAI_URL,
         headers={"Authorization": f"Bearer {api_key}"},
-        payload=payload,
+        payload=openai_action_payload(current_model(profile), state, openai_reasoning_effort(profile)),
     )
     return normalize_decision_packet(extract_openai_text(response), state)
+
+
+def anthropic_action_payload(model: str, state: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "model": model,
+        "max_tokens": 256,
+        "messages": [{"role": "user", "content": build_state_prompt(state)}],
+    }
+    if model in {"claude-sonnet-5-5", "claude-haiku-5-5"}:
+        # Sonnet 5.5 rejects forced tool calls. Use the same JSON contract for
+        # both models and enforce numeric bounds locally, outside the grammar.
+        schema = {**ACTION_SCHEMA, "properties": {
+            **ACTION_SCHEMA["properties"],
+            "predictionConfidence": {"type": "number", "description": "From 0 to 1"},
+            "targetRange": {"type": "number", "description": "From 0 to 12"},
+        }}
+        return {
+            **payload,
+            "thinking": {"type": "between_tools" if model == "claude-sonnet-5-5" else "disabled"},
+            "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+        }
+    return {
+        **payload,
+        "system": "Submit your decision using the submit_action tool.",
+        "tools": [{
+            "name": "submit_action",
+            "description": "Submit the next action and conditional follow-up.",
+            "input_schema": ACTION_SCHEMA,
+        }],
+        "tool_choice": {"type": "tool", "name": "submit_action"},
+    }
 
 
 def request_anthropic_action(profile: ControllerProfile, api_key: str, state: dict[str, Any]) -> dict[str, Any]:
@@ -535,30 +551,7 @@ def request_anthropic_action(profile: ControllerProfile, api_key: str, state: di
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
         },
-        payload={
-            "model": current_model(profile),
-            "max_tokens": 64,
-            "system": (
-                "You control one fighter in a Roman shield-and-sword arena duel. "
-                "Fight aggressively - attack whenever you are in range and able; block only "
-                "while an enemy strike is actually incoming. Respond with exactly one fast "
-                "next action using the submit_action tool."
-            ),
-            "messages": [
-                {
-                    "role": "user",
-                    "content": build_state_prompt(state),
-                }
-            ],
-            "tools": [
-                {
-                    "name": "submit_action",
-                    "description": "Submit the single next action for this fighter.",
-                    "input_schema": ACTION_SCHEMA,
-                }
-            ],
-            "tool_choice": {"type": "tool", "name": "submit_action"},
-        },
+        payload=anthropic_action_payload(current_model(profile), state),
     )
 
     for block in response.get("content", []):
@@ -590,16 +583,14 @@ def fallback_action(state: dict[str, Any]) -> str:
     opponent_state = state.get("opponent", {})
     distance = state.get("distance", {})
     signed_gap = safe_number(distance.get("signed"), 0.0)
-    horizontal_gap = abs(signed_gap)
-    move_toward = "right" if signed_gap >= 0 else "left"
+    horizontal_gap = safe_number(distance.get("horizontal"), abs(signed_gap))
+    move_toward = "advance"
     can_attack = bool(self_state.get("canAttack"))
     grounded = bool(self_state.get("grounded"))
-    self_health = safe_number(self_state.get("health"), 0.0)
-    enemy_health = safe_number(opponent_state.get("health"), 0.0)
     opponent_attacking = bool(opponent_state.get("attacking"))
     attacks = state.get("attacks", {})
-    attack_range = safe_number(attacks.get("attackRange", attacks.get("punchRange")), 3.68)
-    min_spacing = safe_number(state.get("arena", {}).get("minSpacing"), 3.0)
+    attack_range = safe_number(attacks.get("attackRange", attacks.get("punchRange")), 5.18)
+    min_spacing = safe_number(state.get("arena", {}).get("minSpacing"), 4.3)
     too_close = horizontal_gap < min_spacing + 0.18
     rhythm = int(safe_number(state.get("timeSeconds"), 0.0) * 10) % 5
     recently_blocking = bool(self_state.get("blocking")) or bool(opponent_state.get("blocking"))
@@ -620,21 +611,6 @@ def fallback_action(state: dict[str, Any]) -> str:
         if horizontal_gap < min_spacing + 0.55 and recently_blocking and grounded and rhythm == 1:
             return "block"
         return "attack"
-
-    if grounded and opponent_attacking and horizontal_gap < min_spacing + 0.35:
-        return "block"
-
-    if horizontal_gap > 3.6:
-        return move_toward
-
-    if horizontal_gap > 2.35:
-        return move_toward
-
-    if self_health + 12 < enemy_health and grounded and horizontal_gap < min_spacing + 0.1:
-        return "block"
-
-    if horizontal_gap < min_spacing + 0.4:
-        return "idle"
 
     return move_toward
 
@@ -818,7 +794,6 @@ def index():
     config = build_client_config()
     return render_template(
         "index.html",
-        three_version=read_three_version(),
         asset_version=ASSET_VERSION,
         app_config=config,
         matchup_title=build_matchup_title(config),
