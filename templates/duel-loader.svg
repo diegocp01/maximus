@@ -30,11 +30,11 @@
       <path d="M0 31 1.3 35 5 36 1.3 37 0 41 -1.3 37 -5 36 -1.3 35Z" fill="#ffe3a2"/>
     </g>
   </defs>
-  <g transform="translate(176 112)" color="#264a78">
-    <g class="sword sword-blue"><use href="#gladius"/></g>
+  <g transform="translate(176 112)" color="#dd6a32">
+    <g class="sword sword-right"><use href="#gladius"/></g>
   </g>
-  <g transform="translate(64 112)" color="#9e3021">
-    <g class="sword sword-red"><use href="#gladius"/></g>
+  <g transform="translate(64 112)" color="#faf4e4">
+    <g class="sword sword-left"><use href="#gladius"/></g>
   </g>
   <g transform="translate(120 56)">
     <g class="sparks">

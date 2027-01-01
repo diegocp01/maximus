@@ -198,6 +198,14 @@ const scatter = /* glsl */ `
 // The chipped grooves line up with the actual hammered-in geometry.
 // fwidth softens edges as the blade scars become smaller than a pixel.
 const shieldResponse = /* glsl */ `
+  // Isolate the crimson and indigo fields in the source atlas. Keep the
+  // gilded relief, feather inlay and the original bump signal intact.
+  vec3 ink = sampledDiffuseColor.rgb;
+  bool roundFace = vMapUv.x < .5;
+  float field = roundFace ? 1.-smoothstep(.09,.32,ink.g/max(ink.r,.01))
+                          : smoothstep(.04,.48,(ink.b-ink.r)/max(ink.b,.01));
+  float shade = roundFace ? ink.r*5.4 : ink.b*6.1;
+  diffuseColor.rgb = mix(diffuseColor.rgb, enamelDye*min(.94,shade), field);
   vec2 p = restPosition.xy;
   float gouge = 0.;
   float edge = 0.;
@@ -269,9 +277,10 @@ function conditionedMaterial(source, state, shield) {
     shader.uniforms.skinTime = state.age;
     shader.uniforms.battle = { value: state.wear };
     if (shield) {
+      shader.uniforms.enamelDye = { value: state.enamelDye };
       shader.uniforms.cuts = { value: state.cuts };
       shader.uniforms.gearHits = state.hits;
-      shader.fragmentShader = "uniform vec4 cuts[3];\nuniform float gearHits;\n" + shader.fragmentShader;
+      shader.fragmentShader = "uniform vec3 enamelDye; uniform vec4 cuts[3];\nuniform float gearHits;\n" + shader.fragmentShader;
     } else {
       shader.uniforms.wounds = { value: state.marks };
       shader.uniforms.worldToChest = state.worldToChest;
@@ -535,14 +544,15 @@ function dentShield(state, count) {
   state.present = count;
 }
 
-export function prepareCondition(root, surface, paint, { red }) {
+export function prepareCondition(root, surface, paint, { isOpenAI, cloth }) {
   const state = {
     age: { value: 0 },
     worldToChest: { value: new THREE.Matrix4() },
     leftHip: { value: new THREE.Matrix4() },
     rightHip: { value: new THREE.Matrix4() },
     wear: new THREE.Vector4(),
-    build: red ? 1 : -1,
+    build: isOpenAI ? 1 : -1,
+    enamelDye: new THREE.Color(cloth[0]),
     hits: { value: 0 },
     present: 0,
     marks: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 0)),

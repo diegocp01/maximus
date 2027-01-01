@@ -2,6 +2,7 @@ import { createReplay } from "./replay.js";
 import { createDecals } from "./decals.js";
 import {
   dressGladiator,
+  fighterDye,
   recordShieldStrike,
   updateCondition,
   updateSkirt,
@@ -1424,7 +1425,7 @@ function createMotionState() {
   return { phase: Math.random() * Math.PI * 2, block: 0, reaction: 0 };
 }
 
-function createAssetBackedFighter({ accentColor, side, shieldType }) {
+function createAssetBackedFighter({ side, shieldType }) {
   const poseRoot = fighterTemplate.scene.clone(true);
   const softHorsehair = dressGladiator(poseRoot, { shieldType, side, detailed: !IS_CONSTRAINED_DEVICE });
   if (side < 0) {
@@ -1451,7 +1452,7 @@ function createAssetBackedFighter({ accentColor, side, shieldType }) {
   const rightKnee = namedNode(poseRoot, "rightKnee") ?? rightLeg;
   const leftFoot = namedNode(poseRoot, "leftFoot") ?? leftKnee;
   const rightFoot = namedNode(poseRoot, "rightFoot") ?? rightKnee;
-  const accentLight = new THREE.PointLight(accentColor, 0.4, 6.5, 2);
+  const accentLight = new THREE.PointLight(fighterDye(side), 0.18, 6.5, 2);
   accentLight.position.set(0, 2.9, 0.9);
   motionRoot.add(accentLight);
 
@@ -1511,7 +1512,7 @@ function createAssetBackedFighter({ accentColor, side, shieldType }) {
   return fighter;
 }
 
-function createPlayer({ id, label, fighter, x, z, controller, facing, accentColor }) {
+function createPlayer({ id, label, fighter, x, z, controller, facing }) {
   fighter.root.position.set(x, GAME.sandSurfaceY, z);
   arenaRoot.add(fighter.root);
 
@@ -1524,7 +1525,6 @@ function createPlayer({ id, label, fighter, x, z, controller, facing, accentColo
     z,
     y: 0,
     facing,
-    accentColor,
     ai: {
       scriptedActions: readOpeningActions(id),
       scriptedIndex: 0,
@@ -2203,7 +2203,6 @@ const players = [
     id: "p1",
     label: openAiController.label,
     fighter: createAssetBackedFighter({
-      accentColor: 0xa72b23,
       side: 1,
       shieldType: "round",
     }),
@@ -2211,13 +2210,11 @@ const players = [
     z: -0.8,
     controller: openAiController,
     facing: 1,
-    accentColor: 0xa72b23,
   }),
   createPlayer({
     id: "p2",
     label: claudeController.label,
     fighter: createAssetBackedFighter({
-      accentColor: 0x3e6a9e,
       side: -1,
       shieldType: "rect",
     }),
@@ -2225,7 +2222,6 @@ const players = [
     z: -0.8,
     controller: claudeController,
     facing: -1,
-    accentColor: 0x3e6a9e,
   }),
 ];
 

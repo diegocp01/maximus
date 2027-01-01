@@ -452,30 +452,30 @@ function breast(x, y, lift = 0) {
   return [x, y, torsoSurface(x, y, center + cos(a) * rz, a)[2] + lift];
 }
 
-function buildTorso(node, { skin, trim, red, detailed }) {
+function buildTorso(node, { skin, trim, isOpenAI, detailed }) {
   const t = new Part();
   t.body(skin, chest, detailed ? 160 : 94, detailed ? 112 : 72, torsoSurface);
   // Scar tissue and small asymmetries across the sun-facing chest.
-  const scar = [red ? 0xb3765a : 0x9c5745, 2];
-  for (let i = 0; i < (red ? 2 : 1); i++) {
+  const scar = [isOpenAI ? 0xb3765a : 0x9c5745, 2];
+  for (let i = 0; i < (isOpenAI ? 2 : 1); i++) {
     t.grid(scar, 4, 24, (u, v) =>
       breast(
         -0.385 + v * 0.234 + 0.012 * i + (u - 0.5) * 0.016 * sin(PI * v),
-        0.85 - v * (red ? 0.285 : 0.37) + 0.039 * i + 0.005 * sin(v * 9) + 0.003 * sin(v * 26 + i),
+        0.85 - v * (isOpenAI ? 0.285 : 0.37) + 0.039 * i + 0.005 * sin(v * 9) + 0.003 * sin(v * 26 + i),
         0.0004 + 0.0027 * sin(PI * u) * sin(PI * v),
       ),
     );
   }
   for (const s of [-1, 1]) {
     const [x, y, z] = breast(s * 0.298, 0.598);
-    t.ellipsoid([red ? 0x8e4a36 : 0x653327, 2], x, y, z, 0.022, 0.019, 0.004);
+    t.ellipsoid([isOpenAI ? 0x8e4a36 : 0x653327, 2], x, y, z, 0.022, 0.019, 0.004);
   }
   if (detailed) {
     // Short fine hairs fan outward from the sternum and follow the
     // underlying skin through all three chest deformation shapes.
-    const random = sequence(red ? 9661 : 1827);
-    const hair = [red ? 0x9b6a50 : 0x81533b, 2];
-    for (let i = 0; i < (red ? 322 : 214); i++) {
+    const random = sequence(isOpenAI ? 9661 : 1827);
+    const hair = [isOpenAI ? 0x9b6a50 : 0x81533b, 2];
+    for (let i = 0; i < (isOpenAI ? 322 : 214); i++) {
       const s = i % 2 ? 1 : -1;
       const x0 = s * 0.354 * random() ** 1.71;
       const y0 = 0.426 + 0.477 * random() - 0.09 * abs(x0);
@@ -573,7 +573,7 @@ function buildTorso(node, { skin, trim, red, detailed }) {
   );
 }
 
-function buildHelmet(node, { red, trim, plate, detailed }) {
+function buildHelmet(node, { isOpenAI, trim, plate, detailed }) {
   const h = new Part();
   const brow = (a) => 0.454 + 0.018 * cos(2 * a);
   const lip = (a) => brow(a) - 0.024;
@@ -718,17 +718,17 @@ function buildHelmet(node, { red, trim, plate, detailed }) {
   }
   mount.grid(plate, 38, 5, (u, v) => track(arc(u), 0.444, 0.131 * (v - 0.5)));
   mount.mount(crest, "crista");
-  return buildHorsehair(crest, red, track, arc, detailed);
+  return buildHorsehair(crest, isOpenAI, track, arc, detailed);
 }
 
 // Retain the combed silhouette and two-sided, tapered ribbons at both LODs.
-function buildHorsehair(crest, red, track, arc, detailed) {
+function buildHorsehair(crest, isOpenAI, track, arc, detailed) {
   const positions = [],
     colors = [],
     faces = [],
     fibers = [];
-  const random = sequence(red ? 139 : 720);
-  const color = new THREE.Color(red ? 0x9e2116 : 0x243b71);
+  const random = sequence(isOpenAI ? 139 : 720);
+  const color = new THREE.Color(isOpenAI ? 0xfffdf7 : 0xff762c);
   const short = [];
   const strands = detailed ? 1430 : 720,
     segments = detailed ? 8 : 6;
@@ -739,7 +739,7 @@ function buildHorsehair(crest, red, track, arc, detailed) {
     const rootX = (random() - 0.5) * 0.115,
       spread = (random() - 0.5) * 0.095;
     const fine = i % 3 === 0;
-    const tone = 0.16 + random() ** 2 * 1.03;
+    const tone = (isOpenAI ? 0.44 : 0.26) + random() ** 2 * 0.88;
     const loose = fine ? 0.32 + 0.68 * sin(i * 77.8) ** 2 : 0;
     // The groomed body stays short at the brow. Wisps peel away near
     // the nape where the longer locks spill over the rim of the helmet.
@@ -777,8 +777,8 @@ function buildHorsehair(crest, red, track, arc, detailed) {
         );
         colors.push(
           color.r * light,
-          color.g * light * (1 + wave * 0.24),
-          color.b * light * (1 - wave * 0.12),
+          color.g * light * (1 + wave * (isOpenAI ? 0.025 : 0.21)),
+          color.b * light * (1 - wave * (isOpenAI ? 0.05 : 0.12)),
         );
         fibers.push(side, v);
       }
@@ -1682,16 +1682,18 @@ function buildLegs(node, { skin, trim, plate, detailed }) {
   }
 }
 
+export const fighterDye = (side) => side > 0 ? 0xf5f5f2 : 0xe66b2f;
+
 export function dressGladiator(root, { side, shieldType, detailed = true }) {
-  const red = side > 0;
+  const isOpenAI = side > 0;
   const style = {
-    red,
+    isOpenAI,
     shieldType,
     detailed,
-    skin: [red ? 0xb77f5e : 0x9f704f, 2],
-    plate: red ? [0x9d7650, 0] : [0x636672, 0],
-    trim: red ? brass : [0xd5b47a, 0],
-    cloth: [red ? 0x962c23 : 0x253f68, 3],
+    skin: [isOpenAI ? 0xb77f5e : 0x9f704f, 2],
+    plate: isOpenAI ? [0x9d7650, 0] : [0xa56037, 0],
+    trim: isOpenAI ? brass : [0xd5b47a, 0],
+    cloth: [fighterDye(side), 3],
   };
   const node = (name) => root.getObjectByName(name);
   buildTorso(node, style);
