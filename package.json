@@ -1,11 +1,19 @@
 {
+  "type": "module",
   "scripts": {
     "assets": "node scripts/generate_assets.mjs",
-    "check:js": "node --check static/app.js",
+    "check:js": "for f in static/*.js static/assets/fighters/*.js scripts/*.mjs scripts/sand/*.mjs scripts/materials/*.mjs; do node --check \"$f\" || exit 1; done",
     "check:visual": "node scripts/visual_check.mjs",
-    "verify": "npm run assets && npm run check:js"
+    "verify": "npm run assets && npm run check:js",
+    "check:audience": "node scripts/verify_audience.mjs",
+    "check:motion": "node scripts/verify_motion.mjs",
+    "check:tactics": "node scripts/verify_tactics.mjs && .venv/bin/python scripts/verify_providers.py",
+    "check:windows": "node scripts/verify_windows.mjs"
   },
   "dependencies": {
     "three": "^0.183.2"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }
